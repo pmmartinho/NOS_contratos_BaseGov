@@ -97,8 +97,10 @@ def extrair_campo_pipe(texto, chave):
 
 def parse_preco(valor):
     if valor is None or pd.isna(valor):
-        return 0.0
+        return None
     s = str(valor).strip().replace("€", "").replace(" ", "")
+    if not s or s.lower() in {"nan", "none", "null"}:
+        return None
     if "," in s and "." in s:
         s = s.replace(".", "").replace(",", ".")
     elif "," in s:
@@ -106,33 +108,64 @@ def parse_preco(valor):
     try:
         return float(s)
     except ValueError:
-        return 0.0
+        return None
+
+
+def encontrar_coluna(colunas, candidatos_exatos, substrings=None):
+    mapa_lower = {c.lower(): c for c in colunas}
+    for cand in candidatos_exatos:
+        if cand.lower() in mapa_lower:
+            return mapa_lower[cand.lower()]
+    if substrings:
+        for sub in substrings:
+            encontrada = next((c for c in colunas if sub.lower() in c.lower()), None)
+            if encontrada:
+                return encontrada
+    return None
 
 
 def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
     os.makedirs(os.path.dirname(DASHBOARD_FILE), exist_ok=True)
+    cols = list(df_filtrado.columns)
 
-    col_id = next((c for c in df_filtrado.columns if c.lower() in {"id", "idcontrato", "id_contrato"}), None)
-    col_proc = next((c for c in df_filtrado.columns if "procedimento" in c.lower()), None)
-    col_obj = next((c for c in df_filtrado.columns if "objecto" in c.lower() or "objeto" in c.lower()), None)
-    col_adj = next((c for c in df_filtrado.columns if c.lower() == "adjudicante"), None)
-    col_preco = next((c for c in df_filtrado.columns if "preco" in c.lower() or "preço" in c.lower() or "valor" in c.lower()), None)
-    col_data = next((c for c in df_filtrado.columns if "celebracao" in c.lower() or "publicacao" in c.lower() or "data" in c.lower()), None)
+    col_id = encontrar_coluna(cols, ["idcontrato", "id", "id_contrato"])
+    col_tipo_contrato = encontrar_coluna(cols, ["tipoContrato"], ["tipocontrato"])
+    col_proc = encontrar_coluna(cols, ["tipoprocedimento"], ["procedimento"])
+    col_obj = encontrar_coluna(cols, ["objectoContrato", "objetoContrato"], ["objecto", "objeto"])
+    col_desc = encontrar_coluna(cols, ["descContrato", "descricaoContrato"], ["desccontrato", "descricao"])
+    col_adj = encontrar_coluna(cols, ["adjudicante"])
+    col_preco_base = encontrar_coluna(cols, ["precoBaseProcedimento", "precoBase"], ["precobase", "base"])
+    col_preco_contratual = encontrar_coluna(
+        cols, ["precoContratual", "valorContrato"], ["precocontratual", "contratual", "preco", "valor"]
+    )
+    col_data_pub = encontrar_coluna(cols, ["dataPublicacao"], ["publicacao"])
+    col_data_cel = encontrar_coluna(cols, ["dataCelebracaoContrato", "dataCelebracao"], ["celebracao"])
+
+    def val_str(row, col, max_len=None):
+        if not col or pd.isna(row[col]):
+            return ""
+        s = str(row[col]).strip()
+        if s.lower() in {"nan", "none", "null"}:
+            return ""
+        return s[:max_len] if max_len else s
 
     registos = []
     for _, row in df_filtrado.iterrows():
-        adjudicante_raw = str(row[col_adj]) if col_adj and pd.notna(row[col_adj]) else ""
+        adjudicante_raw = val_str(row, col_adj)
         entidade_limpa = extrair_campo_pipe(adjudicante_raw, "descEntContrato") or adjudicante_raw
-        preco_num = parse_preco(row[col_preco]) if col_preco else 0.0
 
         registos.append({
             "operadora": str(row.get("operadora", "") or ""),
-            "id": str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else "",
-            "procedimento": str(row[col_proc]).strip() if col_proc and pd.notna(row[col_proc]) else "",
+            "id": val_str(row, col_id),
+            "tipoContrato": val_str(row, col_tipo_contrato),
+            "procedimento": val_str(row, col_proc),
             "entidade": entidade_limpa,
-            "objeto": str(row[col_obj]).strip() if col_obj and pd.notna(row[col_obj]) else "",
-            "preco": preco_num,
-            "data": str(row[col_data])[:10] if col_data and pd.notna(row[col_data]) else "",
+            "objeto": val_str(row, col_obj),
+            "descritivo": val_str(row, col_desc),
+            "precoBase": parse_preco(row[col_preco_base]) if col_preco_base else None,
+            "preco": parse_preco(row[col_preco_contratual]) if col_preco_contratual else None,
+            "dataPublicacao": val_str(row, col_data_pub, 10),
+            "dataCelebracao": val_str(row, col_data_cel, 10),
         })
 
     payload_json = json.dumps(registos, ensure_ascii=False).replace("</", "<\\/")
@@ -162,7 +195,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       color: var(--text);
       padding: 20px;
     }}
-    .container {{ max-width: 1280px; margin: 0 auto; }}
+    .container {{ max-width: 1480px; margin: 0 auto; }}
     h1 {{ margin: 0 0 6px; font-size: 1.5rem; }}
     .meta {{ color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }}
     .kpis {{
@@ -187,39 +220,73 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       margin-bottom: 20px;
     }}
     .filters {{
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
+      align-items: end;
     }}
-    select, input {{
+    .filter-group {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+    .filter-group label {{
+      font-size: 0.72rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }}
+    select, input, button {{
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 9px 12px;
-      font-size: 0.9rem;
+      padding: 8px 10px;
+      font-size: 0.85rem;
+      width: 100%;
     }}
-    input {{ flex: 1; min-width: 220px; }}
-    .table-wrap {{ overflow-x: auto; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 0.85rem; }}
+    button {{
+      cursor: pointer;
+      background: #334155;
+      font-weight: 600;
+    }}
+    button:hover {{ background: #475569; }}
+    .results-bar {{
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-bottom: 10px;
+    }}
+    .table-wrap {{ overflow-x: auto; max-height: 70vh; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; }}
     th, td {{
       text-align: left;
-      padding: 10px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
     }}
-    th {{ color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--card); }}
+    th {{
+      color: var(--muted);
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+      background: var(--card);
+      white-space: nowrap;
+      z-index: 1;
+    }}
     .badge {{
       display: inline-block;
       padding: 2px 8px;
       border-radius: 999px;
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       font-weight: 600;
       background: #0ea5e933;
       color: #7dd3fc;
+      white-space: nowrap;
     }}
     .num {{ text-align: right; white-space: nowrap; }}
+    .nowrap {{ white-space: nowrap; }}
+    .col-text {{ min-width: 220px; max-width: 340px; }}
   </style>
 </head>
 <body>
@@ -233,11 +300,11 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
     <div class="grid-2">
       <div class="card">
-        <h3 style="margin-top:0">Contratos por Operadora</h3>
+        <h3 style="margin-top:0">Contratos por Operadora (Filtro Atual)</h3>
         <canvas id="chartContratos"></canvas>
       </div>
       <div class="card">
-        <h3 style="margin-top:0">Valor Contratual Total (€) por Operadora</h3>
+        <h3 style="margin-top:0">Valor Contratual Total (€) por Operadora (Filtro Atual)</h3>
         <canvas id="chartValor"></canvas>
       </div>
     </div>
@@ -245,27 +312,77 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
     <div class="card">
       <h3 style="margin-top:0">Detalhe de Contratos</h3>
       <div class="filters">
-        <select id="filtroOp">
-          <option value="">Todas as operadoras</option>
-          <option value="NOS">NOS</option>
-          <option value="MEO">MEO</option>
-          <option value="VODAFONE">VODAFONE</option>
-        </select>
-        <select id="filtroProc">
-          <option value="">Todos os procedimentos</option>
-        </select>
-        <input id="pesquisa" type="search" placeholder="Pesquisar entidade ou objeto..." />
+        <div class="filter-group">
+          <label for="filtroOp">Operadora</label>
+          <select id="filtroOp">
+            <option value="">Todas</option>
+            <option value="NOS">NOS</option>
+            <option value="MEO">MEO</option>
+            <option value="VODAFONE">VODAFONE</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filtroTipoContrato">Tipo de Contrato</label>
+          <select id="filtroTipoContrato">
+            <option value="">Todos</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filtroProc">Tipo de Procedimento</label>
+          <select id="filtroProc">
+            <option value="">Todos</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="pubDe">Data Publicação (De)</label>
+          <input id="pubDe" type="date" />
+        </div>
+
+        <div class="filter-group">
+          <label for="pubAte">Data Publicação (Até)</label>
+          <input id="pubAte" type="date" />
+        </div>
+
+        <div class="filter-group">
+          <label for="celDe">Data Celebração (De)</label>
+          <input id="celDe" type="date" />
+        </div>
+
+        <div class="filter-group">
+          <label for="celAte">Data Celebração (Até)</label>
+          <input id="celAte" type="date" />
+        </div>
+
+        <div class="filter-group">
+          <label for="pesquisa">Pesquisa livre</label>
+          <input id="pesquisa" type="search" placeholder="Entidade, objeto ou descritivo..." />
+        </div>
+
+        <div class="filter-group">
+          <label>&nbsp;</label>
+          <button id="btnLimpar" type="button">Limpar filtros</button>
+        </div>
       </div>
+
+      <div class="results-bar" id="contagemResultados"></div>
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Operadora</th>
-              <th>Data</th>
-              <th>Procedimento</th>
+              <th>Data Publicação</th>
+              <th>Data Celebração</th>
+              <th>Tipo de Contrato</th>
+              <th>Tipo de Procedimento</th>
               <th>Entidade Adjudicante</th>
               <th>Objeto</th>
-              <th class="num">Preço (€)</th>
+              <th>Descritivo Contrato</th>
+              <th class="num">Preço Base (€)</th>
+              <th class="num">Preço Contratual (€)</th>
             </tr>
           </thead>
           <tbody id="tabelaCorpo"></tbody>
@@ -277,32 +394,87 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
   <script>
     const DADOS = {payload_json};
     const OPS = ["NOS", "MEO", "VODAFONE"];
-    const fmtEur = new Intl.NumberFormat("pt-PT", {{ style: "currency", currency: "EUR", maximumFractionDigits: 0 }});
+    const fmtEur = new Intl.NumberFormat("pt-PT", {{ style: "currency", currency: "EUR", maximumFractionDigits: 2 }});
+    let chartContratos = null;
+    let chartValor = null;
 
     function explodeOp(item) {{
       return item.operadora.split("; ").map(s => s.trim()).filter(Boolean);
     }}
 
-    function renderKpis() {{
+    function escapeHtml(str) {{
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }}
+
+    function formatarPreco(val) {{
+      if (val === null || val === undefined || Number.isNaN(val)) return "—";
+      return fmtEur.format(val);
+    }}
+
+    function popularSelect(idSelect, campo) {{
+      const valores = [...new Set(DADOS.map(d => d[campo]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt"));
+      const sel = document.getElementById(idSelect);
+      valores.forEach(v => {{
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = v;
+        sel.appendChild(opt);
+      }});
+    }}
+
+    function obterFiltrados() {{
+      const opSel = document.getElementById("filtroOp").value;
+      const tipoSel = document.getElementById("filtroTipoContrato").value;
+      const procSel = document.getElementById("filtroProc").value;
+      const pubDe = document.getElementById("pubDe").value;
+      const pubAte = document.getElementById("pubAte").value;
+      const celDe = document.getElementById("celDe").value;
+      const celAte = document.getElementById("celAte").value;
+      const q = document.getElementById("pesquisa").value.trim().toLowerCase();
+
+      return DADOS.filter(r => {{
+        if (opSel && !explodeOp(r).includes(opSel)) return false;
+        if (tipoSel && r.tipoContrato !== tipoSel) return false;
+        if (procSel && r.procedimento !== procSel) return false;
+        if (pubDe && (!r.dataPublicacao || r.dataPublicacao < pubDe)) return false;
+        if (pubAte && (!r.dataPublicacao || r.dataPublicacao > pubAte)) return false;
+        if (celDe && (!r.dataCelebracao || r.dataCelebracao < celDe)) return false;
+        if (celAte && (!r.dataCelebracao || r.dataCelebracao > celAte)) return false;
+        if (q) {{
+          const alvo = `${{r.entidade}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}}`.toLowerCase();
+          if (!alvo.includes(q)) return false;
+        }}
+        return true;
+      }});
+    }}
+
+    function renderKpis(lista) {{
       const el = document.getElementById("kpis");
       el.innerHTML = OPS.map(op => {{
-        const rows = DADOS.filter(d => explodeOp(d).includes(op));
+        const rows = lista.filter(d => explodeOp(d).includes(op));
         const totalValor = rows.reduce((acc, r) => acc + (r.preco || 0), 0);
         return `
           <div class="card">
             <div class="kpi-label">${{op}}</div>
             <div class="kpi-val">${{rows.length}} contratos</div>
-            <div class="kpi-sub">Total: ${{fmtEur.format(totalValor)}}</div>
+            <div class="kpi-sub">Valor contratual: ${{fmtEur.format(totalValor)}}</div>
           </div>
         `;
       }}).join("");
     }}
 
-    function renderCharts() {{
-      const counts = OPS.map(op => DADOS.filter(d => explodeOp(d).includes(op)).length);
-      const values = OPS.map(op => DADOS.filter(d => explodeOp(d).includes(op)).reduce((a, b) => a + (b.preco || 0), 0));
+    function renderCharts(lista) {{
+      const counts = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).length);
+      const values = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).reduce((a, b) => a + (b.preco || 0), 0));
 
-      new Chart(document.getElementById("chartContratos"), {{
+      if (chartContratos) chartContratos.destroy();
+      if (chartValor) chartValor.destroy();
+
+      chartContratos = new Chart(document.getElementById("chartContratos"), {{
         type: "bar",
         data: {{
           labels: OPS,
@@ -311,7 +483,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         options: {{ plugins: {{ legend: {{ display: false }} }} }}
       }});
 
-      new Chart(document.getElementById("chartValor"), {{
+      chartValor = new Chart(document.getElementById("chartValor"), {{
         type: "bar",
         data: {{
           labels: OPS,
@@ -321,53 +493,47 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       }});
     }}
 
-    function popularProcedimentos() {{
-      const procs = [...new Set(DADOS.map(d => d.procedimento).filter(Boolean))].sort();
-      const sel = document.getElementById("filtroProc");
-      procs.forEach(p => {{
-        const opt = document.createElement("option");
-        opt.value = p;
-        opt.textContent = p;
-        sel.appendChild(opt);
-      }});
-    }}
+    function atualizarVista() {{
+      const filtrados = obterFiltrados();
+      renderKpis(filtrados);
+      renderCharts(filtrados);
 
-    function renderTabela() {{
-      const opSel = document.getElementById("filtroOp").value;
-      const procSel = document.getElementById("filtroProc").value;
-      const q = document.getElementById("pesquisa").value.trim().toLowerCase();
-
-      const filtrados = DADOS.filter(r => {{
-        if (opSel && !explodeOp(r).includes(opSel)) return false;
-        if (procSel && r.procedimento !== procSel) return false;
-        if (q) {{
-          const alvo = `${{r.entidade}} ${{r.objeto}} ${{r.procedimento}}`.toLowerCase();
-          if (!alvo.includes(q)) return false;
-        }}
-        return true;
-      }});
+      const maxMostrar = 500;
+      const mostrado = Math.min(filtrados.length, maxMostrar);
+      document.getElementById("contagemResultados").textContent =
+        `A mostrar ${{mostrado}} de ${{filtrados.length}} contratos encontrados (total no ficheiro: ${{DADOS.length}}).`;
 
       const tbody = document.getElementById("tabelaCorpo");
-      tbody.innerHTML = filtrados.slice(0, 300).map(r => `
+      tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
         <tr>
-          <td><span class="badge">${{r.operadora}}</span></td>
-          <td style="white-space:nowrap">${{r.data}}</td>
-          <td>${{r.procedimento}}</td>
-          <td>${{r.entidade}}</td>
-          <td>${{r.objeto}}</td>
-          <td class="num">${{fmtEur.format(r.preco || 0)}}</td>
+          <td><span class="badge">${{escapeHtml(r.operadora)}}</span></td>
+          <td class="nowrap">${{escapeHtml(r.dataPublicacao)}}</td>
+          <td class="nowrap">${{escapeHtml(r.dataCelebracao)}}</td>
+          <td>${{escapeHtml(r.tipoContrato)}}</td>
+          <td>${{escapeHtml(r.procedimento)}}</td>
+          <td class="col-text">${{escapeHtml(r.entidade)}}</td>
+          <td class="col-text">${{escapeHtml(r.objeto)}}</td>
+          <td class="col-text">${{escapeHtml(r.descritivo)}}</td>
+          <td class="num">${{formatarPreco(r.precoBase)}}</td>
+          <td class="num">${{formatarPreco(r.preco)}}</td>
         </tr>
       `).join("");
     }}
 
-    renderKpis();
-    renderCharts();
-    popularProcedimentos();
-    renderTabela();
+    popularSelect("filtroTipoContrato", "tipoContrato");
+    popularSelect("filtroProc", "procedimento");
+    atualizarVista();
 
-    ["filtroOp", "filtroProc", "pesquisa"].forEach(id => {{
-      document.getElementById(id).addEventListener("input", renderTabela);
-      document.getElementById(id).addEventListener("change", renderTabela);
+    ["filtroOp", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+      document.getElementById(id).addEventListener("input", atualizarVista);
+      document.getElementById(id).addEventListener("change", atualizarVista);
+    }});
+
+    document.getElementById("btnLimpar").addEventListener("click", () => {{
+      ["filtroOp", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+        document.getElementById(id).value = "";
+      }});
+      atualizarVista();
     }});
   </script>
 </body>
