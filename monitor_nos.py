@@ -200,9 +200,74 @@ def avaliar_entidade(texto_adj, texto_conc, nif_alvo, termos_nome):
     return participou, estado
 
 
+def agregar_para_dashboard(df_vista):
+    cols = list(df_vista.columns)
+    col_proc_id = encontrar_coluna(cols, ["idprocedimento", "id_procedimento"], ["procedimento"])
+    col_id = encontrar_coluna(cols, ["idcontrato", "id", "id_contrato", "ncontrato"])
+    col_adj = encontrar_coluna(cols, ["adjudicante"])
+    col_preco = encontrar_coluna(
+        cols, ["precoContratual", "valorContrato"], ["precocontratual", "contratual", "preco", "valor"]
+    )
+    col_preco_base = encontrar_coluna(cols, ["precoBaseProcedimento", "precoBase"], ["precobase", "base"])
+
+    if not col_proc_id:
+        return df_vista.copy()
+
+    df_tmp = df_vista.copy()
+    df_tmp["_chave_agregacao"] = df_tmp.apply(
+        lambda r: (
+            f"{r.get('operadora', '')}::{str(r[col_proc_id]).strip()}"
+            if pd.notna(r[col_proc_id]) and str(r[col_proc_id]).strip()
+            else f"{r.get('operadora', '')}::id_{str(r[col_id]).strip() if col_id and pd.notna(r[col_id]) else r.name}"
+        ),
+        axis=1,
+    )
+    df_tmp["_preco_num"] = df_tmp[col_preco].apply(parse_preco).fillna(0.0) if col_preco else 0.0
+    df_tmp["_base_num"] = df_tmp[col_preco_base].apply(parse_preco).fillna(0.0) if col_preco_base else 0.0
+
+    linhas_agregadas = []
+    for _, grp in df_tmp.groupby("_chave_agregacao", sort=False):
+        base_row = grp.iloc[0].copy()
+
+        soma_preco = grp["_preco_num"].sum()
+        if col_preco and soma_preco > 0:
+            base_row[col_preco] = f"{soma_preco:.2f}"
+
+        soma_base = grp["_base_num"].sum()
+        if col_preco_base and soma_base > 0:
+            base_row[col_preco_base] = f"{soma_base:.2f}"
+
+        if col_adj:
+            valores_ent = {}
+            for _, r in grp.iterrows():
+                raw_adj = "" if pd.isna(r[col_adj]) else str(r[col_adj]).strip()
+                nome_ent = extrair_campo_pipe(raw_adj, "descEntContrato") or raw_adj
+                if nome_ent:
+                    valores_ent[nome_ent] = valores_ent.get(nome_ent, 0.0) + float(r["_preco_num"])
+
+            ordenadas = sorted(valores_ent.items(), key=lambda x: x[1], reverse=True)
+            if len(ordenadas) > 2:
+                top2_str = "; ".join(f"{nome} ({val:,.2f} €)" for nome, val in ordenadas[:2])
+                extra_cnt = len(ordenadas) - 2
+                base_row["_entidade_agregada"] = f"{top2_str} (+ {extra_cnt} entidades adicionais)"
+            elif len(ordenadas) == 2:
+                base_row["_entidade_agregada"] = "; ".join(f"{nome} ({val:,.2f} €)" for nome, val in ordenadas)
+            elif len(ordenadas) == 1:
+                base_row["_entidade_agregada"] = ordenadas[0][0]
+            else:
+                base_row["_entidade_agregada"] = ""
+        else:
+            base_row["_entidade_agregada"] = ""
+
+        linhas_agregadas.append(base_row)
+
+    return pd.DataFrame(linhas_agregadas)
+
+
 def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     os.makedirs(os.path.dirname(DASHBOARD_FILE), exist_ok=True)
-    cols = list(df_vista.columns)
+    df_agg = agregar_para_dashboard(df_vista)
+    cols = list(df_agg.columns)
 
     col_id = encontrar_coluna(cols, ["idcontrato", "id", "id_contrato"])
     col_tipo_contrato = encontrar_coluna(cols, ["tipoContrato"], ["tipocontrato"])
@@ -228,9 +293,10 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         return s[:max_len] if max_len else s
 
     registos = []
-    for _, row in df_vista.iterrows():
+    for _, row in df_agg.iterrows():
         adjudicante_raw = val_str(row, col_adj)
         entidade_limpa = extrair_campo_pipe(adjudicante_raw, "descEntContrato") or adjudicante_raw
+        entidade_final = str(row.get("_entidade_agregada") or "").strip() or entidade_limpa
 
         adjs_raw = val_str(row, col_adjs)
         vencedor_limpo = extrair_campo_pipe(adjs_raw, "descEntContrato") or adjs_raw
@@ -243,7 +309,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
             "id": val_str(row, col_id),
             "tipoContrato": val_str(row, col_tipo_contrato),
             "procedimento": val_str(row, col_proc),
-            "entidade": entidade_limpa,
+            "entidade": entidade_final,
             "vencedor": vencedor_limpo,
             "concorrentes": val_str(row, col_conc),
             "objeto": val_str(row, col_obj),
@@ -669,7 +735,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       const maxMostrar = 500;
       const mostrado = Math.min(filtrados.length, maxMostrar);
       document.getElementById("contagemResultados").textContent =
-        `A mostrar ${{mostrado}} de ${{filtrados.length}} registos encontrados (total na vista: ${{DADOS.length}}).`;
+        `A mostrar ${{mostrado}} de ${{filtrados.length}} registos encontrados (total no dashboard: ${{DADOS.length}}).`;
 
       const tbody = document.getElementById("tabelaCorpo");
       tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
@@ -798,6 +864,7 @@ def main():
 
     df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
 
+    # Excel mantém-se linha a linha
     with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
         df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
         for op in OPERADORAS_ORDEM:
@@ -805,9 +872,10 @@ def main():
             df_op.to_excel(writer, sheet_name=op, index=False)
         df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
 
+    # Dashboard recebe a vista agregada por procedimento
     gerar_dashboard_html(df_vista, titulo, ultima_mod)
 
-    print(f"Total de registos na vista principal: {len(df_vista)}")
+    print(f"Total de registos linha a linha na vista principal: {len(df_vista)}")
     print(f"NOS 'Concorreu e perdeu': {len(df_nos_perdeu)}")
     print(f"Novos registos detetados desde a última execução: {len(novos_registos)}")
 
