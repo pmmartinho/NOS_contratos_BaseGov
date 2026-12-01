@@ -32,5 +32,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add contratos_telecom_2026.xlsx
+          git add contratos_vistos.json contratos_telecom_2026.xlsx
           git diff --staged --quiet || (git commit -m "Atualiza contratos_vistos.json" && git push)
