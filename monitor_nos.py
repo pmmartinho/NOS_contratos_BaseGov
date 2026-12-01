@@ -12,11 +12,18 @@ DATASET_URL = (
     "contratos-publicos-portal-base-impic-contratos-de-2012-a-2026/"
 )
 
+NIF_NOS = "502604751"
+NIF_CLARANET = "503412031"
+
+# Podes acrescentar aqui outros NIFs de subsidiárias se precisares.
 NIF_TO_OPERADORA = {
     "502604751": "NOS",
     "504615947": "MEO",
     "502544180": "VODAFONE",
+    "503412031": "CLARANET",
 }
+
+OPERADORAS_ORDEM = ["NOS", "MEO", "VODAFONE", "CLARANET"]
 
 SEEN_FILE = "contratos_vistos.json"
 EXCEL_FILE = "contratos_telecom_2026.xlsx"
@@ -124,9 +131,29 @@ def encontrar_coluna(colunas, candidatos_exatos, substrings=None):
     return None
 
 
-def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
+def avaliar_entidade(texto_adj, texto_conc, nif_alvo, termos_nome):
+    adj = str(texto_adj or "")
+    conc = str(texto_conc or "")
+
+    ganhou = (nif_alvo in adj) if nif_alvo else False
+    if not ganhou and termos_nome:
+        ganhou = any(re.search(rf"\b{re.escape(nm)}\b", adj, flags=re.IGNORECASE) for nm in termos_nome)
+
+    concorreu = (nif_alvo in conc) if nif_alvo else False
+    if not concorreu and termos_nome:
+        concorreu = any(re.search(rf"\b{re.escape(nm)}\b", conc, flags=re.IGNORECASE) for nm in termos_nome)
+
+    participou = "Sim" if (ganhou or concorreu) else "Não"
+    estado = (
+        "Ganhou" if ganhou
+        else ("Concorreu e perdeu" if concorreu else "Não consta em concorrentes")
+    )
+    return participou, estado
+
+
+def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     os.makedirs(os.path.dirname(DASHBOARD_FILE), exist_ok=True)
-    cols = list(df_filtrado.columns)
+    cols = list(df_vista.columns)
 
     col_id = encontrar_coluna(cols, ["idcontrato", "id", "id_contrato"])
     col_tipo_contrato = encontrar_coluna(cols, ["tipoContrato"], ["tipocontrato"])
@@ -134,6 +161,8 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
     col_obj = encontrar_coluna(cols, ["objectoContrato", "objetoContrato"], ["objecto", "objeto"])
     col_desc = encontrar_coluna(cols, ["descContrato", "descricaoContrato"], ["desccontrato", "descricao"])
     col_adj = encontrar_coluna(cols, ["adjudicante"])
+    col_adjs = encontrar_coluna(cols, ["adjudicatarios"], ["adjudicat"])
+    col_conc = encontrar_coluna(cols, ["concorrentes"], ["concorrent"])
     col_preco_base = encontrar_coluna(cols, ["precoBaseProcedimento", "precoBase"], ["precobase", "base"])
     col_preco_contratual = encontrar_coluna(
         cols, ["precoContratual", "valorContrato"], ["precocontratual", "contratual", "preco", "valor"]
@@ -150,16 +179,23 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         return s[:max_len] if max_len else s
 
     registos = []
-    for _, row in df_filtrado.iterrows():
+    for _, row in df_vista.iterrows():
         adjudicante_raw = val_str(row, col_adj)
         entidade_limpa = extrair_campo_pipe(adjudicante_raw, "descEntContrato") or adjudicante_raw
 
+        adjs_raw = val_str(row, col_adjs)
+        vencedor_limpo = extrair_campo_pipe(adjs_raw, "descEntContrato") or adjs_raw
+
         registos.append({
             "operadora": str(row.get("operadora", "") or ""),
+            "nosEstado": str(row.get("nos_estado", "") or ""),
+            "claranetEstado": str(row.get("claranet_estado", "") or ""),
             "id": val_str(row, col_id),
             "tipoContrato": val_str(row, col_tipo_contrato),
             "procedimento": val_str(row, col_proc),
             "entidade": entidade_limpa,
+            "vencedor": vencedor_limpo,
+            "concorrentes": val_str(row, col_conc),
             "objeto": val_str(row, col_obj),
             "descritivo": val_str(row, col_desc),
             "precoBase": parse_preco(row[col_preco_base]) if col_preco_base else None,
@@ -176,7 +212,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Contratos Públicos Telecom 2026 — NOS, MEO, Vodafone</title>
+  <title>Contratos Públicos Telecom &amp; IT 2026 — NOS, MEO, Vodafone &amp; Claranet</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     :root {{
@@ -185,7 +221,6 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       --border: #334155;
       --text: #f8fafc;
       --muted: #94a3b8;
-      --accent: #38bdf8;
     }}
     * {{ box-sizing: border-box; }}
     body {{
@@ -195,12 +230,12 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       color: var(--text);
       padding: 20px;
     }}
-    .container {{ max-width: 1480px; margin: 0 auto; }}
+    .container {{ max-width: 1580px; margin: 0 auto; }}
     h1 {{ margin: 0 0 6px; font-size: 1.5rem; }}
     .meta {{ color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }}
     .kpis {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 14px;
       margin-bottom: 20px;
     }}
@@ -211,7 +246,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       padding: 16px;
     }}
     .kpi-label {{ color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }}
-    .kpi-val {{ font-size: 1.5rem; font-weight: 700; margin-top: 6px; }}
+    .kpi-val {{ font-size: 1.45rem; font-weight: 700; margin-top: 6px; }}
     .kpi-sub {{ color: var(--muted); font-size: 0.8rem; margin-top: 4px; }}
     .grid-2 {{
       display: grid;
@@ -246,17 +281,9 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       font-size: 0.85rem;
       width: 100%;
     }}
-    button {{
-      cursor: pointer;
-      background: #334155;
-      font-weight: 600;
-    }}
+    button {{ cursor: pointer; background: #334155; font-weight: 600; }}
     button:hover {{ background: #475569; }}
-    .results-bar {{
-      color: var(--muted);
-      font-size: 0.82rem;
-      margin-bottom: 10px;
-    }}
+    .results-bar {{ color: var(--muted); font-size: 0.82rem; margin-bottom: 10px; }}
     .table-wrap {{ overflow-x: auto; max-height: 70vh; }}
     table {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; }}
     th, td {{
@@ -284,6 +311,8 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       color: #7dd3fc;
       white-space: nowrap;
     }}
+    .badge-warn {{ background: #f59e0b33; color: #fcd34d; }}
+    .badge-ok {{ background: #22c55e33; color: #86efac; }}
     .num {{ text-align: right; white-space: nowrap; }}
     .nowrap {{ white-space: nowrap; }}
     .col-text {{ min-width: 220px; max-width: 340px; }}
@@ -291,7 +320,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 </head>
 <body>
   <div class="container">
-    <h1>Contratos Públicos Telecom (2026) — NOS, MEO &amp; Vodafone</h1>
+    <h1>Contratos Públicos Telecom &amp; IT (2026) — NOS, MEO, Vodafone &amp; Claranet</h1>
     <div class="meta">
       Fonte: {titulo_origem} (atualizado: {data_atualizacao_fonte}) · Gerado em: {gerado_em}
     </div>
@@ -300,11 +329,11 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
     <div class="grid-2">
       <div class="card">
-        <h3 style="margin-top:0">Contratos por Operadora (Filtro Atual)</h3>
+        <h3 style="margin-top:0">Contratos por Entidade (Filtro Atual)</h3>
         <canvas id="chartContratos"></canvas>
       </div>
       <div class="card">
-        <h3 style="margin-top:0">Valor Contratual Total (€) por Operadora (Filtro Atual)</h3>
+        <h3 style="margin-top:0">Valor Contratual Total (€) por Entidade (Filtro Atual)</h3>
         <canvas id="chartValor"></canvas>
       </div>
     </div>
@@ -313,12 +342,27 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       <h3 style="margin-top:0">Detalhe de Contratos</h3>
       <div class="filters">
         <div class="filter-group">
-          <label for="filtroOp">Operadora</label>
+          <label for="filtroOp">Entidade / Operadora</label>
           <select id="filtroOp">
             <option value="">Todas</option>
             <option value="NOS">NOS</option>
             <option value="MEO">MEO</option>
             <option value="VODAFONE">VODAFONE</option>
+            <option value="CLARANET">CLARANET</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filtroNos">Situação NOS</label>
+          <select id="filtroNos">
+            <option value="">Todas</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filtroClaranet">Situação Claranet</label>
+          <select id="filtroClaranet">
+            <option value="">Todas</option>
           </select>
         </div>
 
@@ -358,7 +402,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
         <div class="filter-group">
           <label for="pesquisa">Pesquisa livre</label>
-          <input id="pesquisa" type="search" placeholder="Entidade, objeto ou descritivo..." />
+          <input id="pesquisa" type="search" placeholder="Entidade, vencedor, concorrentes, objeto..." />
         </div>
 
         <div class="filter-group">
@@ -373,12 +417,16 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         <table>
           <thead>
             <tr>
-              <th>Operadora</th>
+              <th>Entidade</th>
+              <th>Situação NOS</th>
+              <th>Situação Claranet</th>
               <th>Data Publicação</th>
               <th>Data Celebração</th>
               <th>Tipo de Contrato</th>
               <th>Tipo de Procedimento</th>
               <th>Entidade Adjudicante</th>
+              <th>Adjudicatário</th>
+              <th>Concorrentes</th>
               <th>Objeto</th>
               <th>Descritivo Contrato</th>
               <th class="num">Preço Base (€)</th>
@@ -393,13 +441,13 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
   <script>
     const DADOS = {payload_json};
-    const OPS = ["NOS", "MEO", "VODAFONE"];
+    const OPS = ["NOS", "MEO", "VODAFONE", "CLARANET"];
     const fmtEur = new Intl.NumberFormat("pt-PT", {{ style: "currency", currency: "EUR", maximumFractionDigits: 2 }});
     let chartContratos = null;
     let chartValor = null;
 
     function explodeOp(item) {{
-      return item.operadora.split("; ").map(s => s.trim()).filter(Boolean);
+      return (item.operadora || "").split("; ").map(s => s.trim()).filter(Boolean);
     }}
 
     function escapeHtml(str) {{
@@ -428,6 +476,8 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
     function obterFiltrados() {{
       const opSel = document.getElementById("filtroOp").value;
+      const nosSel = document.getElementById("filtroNos").value;
+      const claSel = document.getElementById("filtroClaranet").value;
       const tipoSel = document.getElementById("filtroTipoContrato").value;
       const procSel = document.getElementById("filtroProc").value;
       const pubDe = document.getElementById("pubDe").value;
@@ -438,6 +488,8 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
 
       return DADOS.filter(r => {{
         if (opSel && !explodeOp(r).includes(opSel)) return false;
+        if (nosSel && r.nosEstado !== nosSel) return false;
+        if (claSel && r.claranetEstado !== claSel) return false;
         if (tipoSel && r.tipoContrato !== tipoSel) return false;
         if (procSel && r.procedimento !== procSel) return false;
         if (pubDe && (!r.dataPublicacao || r.dataPublicacao < pubDe)) return false;
@@ -445,7 +497,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         if (celDe && (!r.dataCelebracao || r.dataCelebracao < celDe)) return false;
         if (celAte && (!r.dataCelebracao || r.dataCelebracao > celAte)) return false;
         if (q) {{
-          const alvo = `${{r.entidade}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}}`.toLowerCase();
+          const alvo = `${{r.entidade}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
           if (!alvo.includes(q)) return false;
         }}
         return true;
@@ -470,6 +522,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
     function renderCharts(lista) {{
       const counts = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).length);
       const values = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).reduce((a, b) => a + (b.preco || 0), 0));
+      const cores = ["#38bdf8", "#a78bfa", "#f87171", "#34d399"];
 
       if (chartContratos) chartContratos.destroy();
       if (chartValor) chartValor.destroy();
@@ -478,7 +531,7 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         type: "bar",
         data: {{
           labels: OPS,
-          datasets: [{{ label: "Nº de contratos", data: counts, backgroundColor: ["#38bdf8", "#a78bfa", "#f87171"] }}]
+          datasets: [{{ label: "Nº de contratos", data: counts, backgroundColor: cores }}]
         }},
         options: {{ plugins: {{ legend: {{ display: false }} }} }}
       }});
@@ -487,10 +540,16 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
         type: "bar",
         data: {{
           labels: OPS,
-          datasets: [{{ label: "Valor (€)", data: values, backgroundColor: ["#0284c7", "#7c3aed", "#dc2626"] }}]
+          datasets: [{{ label: "Valor (€)", data: values, backgroundColor: cores }}]
         }},
         options: {{ plugins: {{ legend: {{ display: false }} }} }}
       }});
+    }}
+
+    function badgeEstado(st) {{
+      if (st === "Ganhou") return `<span class="badge badge-ok">${{escapeHtml(st)}}</span>`;
+      if (st === "Concorreu e perdeu") return `<span class="badge badge-warn">${{escapeHtml(st)}}</span>`;
+      return `<span class="badge">${{escapeHtml(st || "—")}}</span>`;
     }}
 
     function atualizarVista() {{
@@ -501,17 +560,21 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       const maxMostrar = 500;
       const mostrado = Math.min(filtrados.length, maxMostrar);
       document.getElementById("contagemResultados").textContent =
-        `A mostrar ${{mostrado}} de ${{filtrados.length}} contratos encontrados (total no ficheiro: ${{DADOS.length}}).`;
+        `A mostrar ${{mostrado}} de ${{filtrados.length}} registos encontrados (total na vista: ${{DADOS.length}}).`;
 
       const tbody = document.getElementById("tabelaCorpo");
       tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
         <tr>
-          <td><span class="badge">${{escapeHtml(r.operadora)}}</span></td>
+          <td><span class="badge">${{escapeHtml(r.operadora || "—")}}</span></td>
+          <td>${{badgeEstado(r.nosEstado)}}</td>
+          <td>${{badgeEstado(r.claranetEstado)}}</td>
           <td class="nowrap">${{escapeHtml(r.dataPublicacao)}}</td>
           <td class="nowrap">${{escapeHtml(r.dataCelebracao)}}</td>
           <td>${{escapeHtml(r.tipoContrato)}}</td>
           <td>${{escapeHtml(r.procedimento)}}</td>
           <td class="col-text">${{escapeHtml(r.entidade)}}</td>
+          <td class="col-text">${{escapeHtml(r.vencedor)}}</td>
+          <td class="col-text">${{escapeHtml(r.concorrentes)}}</td>
           <td class="col-text">${{escapeHtml(r.objeto)}}</td>
           <td class="col-text">${{escapeHtml(r.descritivo)}}</td>
           <td class="num">${{formatarPreco(r.precoBase)}}</td>
@@ -520,17 +583,19 @@ def gerar_dashboard_html(df_filtrado, titulo_origem, data_atualizacao_fonte):
       `).join("");
     }}
 
+    popularSelect("filtroNos", "nosEstado");
+    popularSelect("filtroClaranet", "claranetEstado");
     popularSelect("filtroTipoContrato", "tipoContrato");
     popularSelect("filtroProc", "procedimento");
     atualizarVista();
 
-    ["filtroOp", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+    ["filtroOp", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
       document.getElementById(id).addEventListener("input", atualizarVista);
       document.getElementById(id).addEventListener("change", atualizarVista);
     }});
 
     document.getElementById("btnLimpar").addEventListener("click", () => {{
-      ["filtroOp", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+      ["filtroOp", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
         document.getElementById(id).value = "";
       }});
       atualizarVista();
@@ -550,35 +615,56 @@ def main():
     df = carregar_ficheiro_tabular(url, formato)
     df.columns = [str(c).strip() for c in df.columns]
 
-    col_adjudicatario = next(
-        (c for c in df.columns if "adjudicat" in c.lower()), None
-    )
+    col_adjudicatario = encontrar_coluna(list(df.columns), ["adjudicatarios"], ["adjudicat"])
     if not col_adjudicatario:
         raise RuntimeError(f"Coluna de adjudicatário não encontrada. Colunas: {list(df.columns)}")
 
+    col_concorrentes = encontrar_coluna(list(df.columns), ["concorrentes"], ["concorrent"])
+
     nifs_col = []
     ops_col = []
-    for val in df[col_adjudicatario].fillna(""):
-        nifs, ops = identificar_operadoras(str(val))
+    nos_part_col = []
+    nos_est_col = []
+    cla_part_col = []
+    cla_est_col = []
+
+    for _, row in df.iterrows():
+        val_adj = "" if pd.isna(row[col_adjudicatario]) else str(row[col_adjudicatario])
+        val_conc = "" if (not col_concorrentes or pd.isna(row[col_concorrentes])) else str(row[col_concorrentes])
+
+        nifs, ops = identificar_operadoras(val_adj)
+        nos_part, nos_est = avaliar_entidade(val_adj, val_conc, NIF_NOS, ["NOS"])
+        cla_part, cla_est = avaliar_entidade(val_adj, val_conc, NIF_CLARANET, ["Claranet"])
+
         nifs_col.append("; ".join(nifs))
         ops_col.append("; ".join(ops))
+        nos_part_col.append(nos_part)
+        nos_est_col.append(nos_est)
+        cla_part_col.append(cla_part)
+        cla_est_col.append(cla_est)
 
-    df_filtrado = df.copy()
-    df_filtrado.insert(0, "operadora", ops_col)
-    df_filtrado.insert(1, "nif_detetado", nifs_col)
-    df_filtrado.insert(2, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-    df_filtrado = df_filtrado[df_filtrado["operadora"] != ""].copy()
+    df_enriquecido = df.copy()
+    df_enriquecido.insert(0, "operadora", ops_col)
+    df_enriquecido.insert(1, "nos_participou", nos_part_col)
+    df_enriquecido.insert(2, "nos_estado", nos_est_col)
+    df_enriquecido.insert(3, "claranet_participou", cla_part_col)
+    df_enriquecido.insert(4, "claranet_estado", cla_est_col)
+    df_enriquecido.insert(5, "nif_detetado", nifs_col)
+    df_enriquecido.insert(6, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
-    col_id = next(
-        (c for c in df.columns if c.lower() in {"id", "idcontrato", "id_contrato", "ncontrato"}),
-        None,
-    )
+    df_vista = df_enriquecido[
+        (df_enriquecido["operadora"] != "")
+        | (df_enriquecido["nos_participou"] == "Sim")
+        | (df_enriquecido["claranet_participou"] == "Sim")
+    ].copy()
+
+    col_id = encontrar_coluna(list(df.columns), ["idcontrato", "id", "id_contrato", "ncontrato"])
 
     vistos = carregar_vistos()
     novos_registos = []
 
-    for idx, row in df_filtrado.iterrows():
-        op_prefixo = row["operadora"].replace(" ", "")
+    for idx, row in df_vista.iterrows():
+        op_prefixo = (row["operadora"] or row["nos_estado"] or row["claranet_estado"]).replace(" ", "")
         base_id = str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else f"row-{idx}"
         chave_unica = f"{op_prefixo}:{base_id}"
         if chave_unica not in vistos:
@@ -587,17 +673,20 @@ def main():
 
     guardar_vistos(vistos)
 
+    df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
+
     with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
-        df_filtrado.to_excel(writer, sheet_name="Todos_Telecom", index=False)
-        for op in ["NOS", "MEO", "VODAFONE"]:
-            df_op = df_filtrado[df_filtrado["operadora"].str.contains(rf"\b{op}\b", regex=True)]
+        df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
+        for op in OPERADORAS_ORDEM:
+            df_op = df_vista[df_vista["operadora"].str.contains(rf"\b{op}\b", regex=True)]
             df_op.to_excel(writer, sheet_name=op, index=False)
+        df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
 
-    gerar_dashboard_html(df_filtrado, titulo, ultima_mod)
+    gerar_dashboard_html(df_vista, titulo, ultima_mod)
 
-    print(f"Total de registos telecom exportados: {len(df_filtrado)}")
+    print(f"Total de registos na vista principal: {len(df_vista)}")
+    print(f"NOS 'Concorreu e perdeu': {len(df_nos_perdeu)}")
     print(f"Novos registos detetados desde a última execução: {len(novos_registos)}")
-    print(f"Dashboard gerado em: {DASHBOARD_FILE}")
 
 
 if __name__ == "__main__":
