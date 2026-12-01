@@ -15,7 +15,6 @@ DATASET_URL = (
 NIF_NOS = "502604751"
 NIF_CLARANET = "503412031"
 
-# Podes acrescentar aqui outros NIFs de subsidiárias se precisares.
 NIF_TO_OPERADORA = {
     "502604751": "NOS",
     "504615947": "MEO",
@@ -100,6 +99,56 @@ def extrair_campo_pipe(texto, chave):
         return ""
     match = re.search(rf"(?:^|\|){re.escape(chave)}=([^|]+)", str(texto))
     return match.group(1).strip() if match else ""
+
+
+def extrair_cpv_info(texto_cpv):
+    if not texto_cpv or pd.isna(texto_cpv):
+        return "", "", ""
+    s = str(texto_cpv)
+    m_id = re.search(r"cpvID=([^|]+)", s)
+    m_desc = re.search(r"cpvdescricao=([^|]+)", s)
+    cpv_id = m_id.group(1).strip() if m_id else ""
+    cpv_desc = m_desc.group(1).strip() if m_desc else ""
+    cpv_div = cpv_id[:2] if len(cpv_id) >= 2 else ""
+    return cpv_id, cpv_desc, cpv_div
+
+
+def classificar_telco_it(cpv_id, cpv_div, cpv_desc, objeto, descritivo):
+    txt = f"{objeto or ''} {descritivo or ''} {cpv_desc or ''}".lower()
+    cpv_id_s = str(cpv_id or "").strip()
+    div_s = str(cpv_div or "").strip()
+
+    is_telco = div_s in {"64", "32"} or cpv_id_s.startswith(("724", "727", "5033"))
+    is_it = div_s in {"48", "30"} or (div_s == "72" and not cpv_id_s.startswith(("724", "727")))
+
+    if not is_telco and not is_it:
+        if any(
+            k in txt
+            for k in [
+                "telecomunica", "rede móvel", "rede movel", "voz fixa",
+                "voz móvel", "voz movel", "sd-wan", "wan", "5g", "iot",
+                "m2m", "conectividade",
+            ]
+        ):
+            is_telco = True
+        if any(
+            k in txt
+            for k in [
+                "ciberseguran", "cloud", "software", "aplicação",
+                "aplicacoes", "data", "inteligência artificial",
+                "inteligencia artificial", "ia", "workplace", "itsm",
+                "crm", "soc", "mdr",
+            ]
+        ):
+            is_it = True
+
+    if is_telco and is_it:
+        return "Misto (Telco+ & IT)"
+    if is_telco:
+        return "Telco+"
+    if is_it:
+        return "IT"
+    return "Outro / Não classificado"
 
 
 def parse_preco(valor):
@@ -188,6 +237,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
         registos.append({
             "operadora": str(row.get("operadora", "") or ""),
+            "classePortfolio": str(row.get("classe_portefolio", "Outro / Não classificado") or "Outro / Não classificado"),
             "nosEstado": str(row.get("nos_estado", "") or ""),
             "claranetEstado": str(row.get("claranet_estado", "") or ""),
             "id": val_str(row, col_id),
@@ -358,6 +408,13 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         </div>
 
         <div class="filter-group">
+          <label for="filtroClasse">Classe Portefólio</label>
+          <select id="filtroClasse">
+            <option value="">Todas</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
           <label for="filtroNos">Situação NOS</label>
           <select id="filtroNos">
             <option value="">Todas</option>
@@ -423,6 +480,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
           <thead>
             <tr>
               <th>Entidade</th>
+              <th>Classe Portefólio</th>
               <th>Data Publicação</th>
               <th>Data Celebração</th>
               <th>Tipo de Contrato</th>
@@ -482,6 +540,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
     function obterFiltrados() {{
       const opSel = document.getElementById("filtroOp").value;
+      const clsSel = document.getElementById("filtroClasse").value;
       const nosSel = document.getElementById("filtroNos").value;
       const claSel = document.getElementById("filtroClaranet").value;
       const tipoSel = document.getElementById("filtroTipoContrato").value;
@@ -494,6 +553,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
       return DADOS.filter(r => {{
         if (opSel && !explodeOp(r).includes(opSel)) return false;
+        if (clsSel && r.classePortfolio !== clsSel) return false;
         if (nosSel && r.nosEstado !== nosSel) return false;
         if (claSel && r.claranetEstado !== claSel) return false;
         if (tipoSel && r.tipoContrato !== tipoSel) return false;
@@ -503,7 +563,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         if (celDe && (!r.dataCelebracao || r.dataCelebracao < celDe)) return false;
         if (celAte && (!r.dataCelebracao || r.dataCelebracao > celAte)) return false;
         if (q) {{
-          const alvo = `${{r.entidade}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
+          const alvo = `${{r.entidade}} ${{r.classePortfolio}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
           if (!alvo.includes(q)) return false;
         }}
         return true;
@@ -554,7 +614,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
     function obterMesChave(item) {{
       const refData = item.dataCelebracao || item.dataPublicacao || "";
-      const m = refData.match(/^(\d{{4}}-\d{{2}})/);
+      const m = refData.match(/^(\\d{{4}}-\\d{{2}})/);
       return m ? m[1] : "";
     }}
 
@@ -615,6 +675,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
         <tr>
           <td><span class="badge">${{escapeHtml(r.operadora || "—")}}</span></td>
+          <td><span class="badge">${{escapeHtml(r.classePortfolio)}}</span></td>
           <td class="nowrap">${{escapeHtml(r.dataPublicacao)}}</td>
           <td class="nowrap">${{escapeHtml(r.dataCelebracao)}}</td>
           <td>${{escapeHtml(r.tipoContrato)}}</td>
@@ -632,19 +693,20 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       `).join("");
     }}
 
+    popularSelect("filtroClasse", "classePortfolio");
     popularSelect("filtroNos", "nosEstado");
     popularSelect("filtroClaranet", "claranetEstado");
     popularSelect("filtroTipoContrato", "tipoContrato");
     popularSelect("filtroProc", "procedimento");
     atualizarVista();
 
-    ["filtroOp", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+    ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
       document.getElementById(id).addEventListener("input", atualizarVista);
       document.getElementById(id).addEventListener("change", atualizarVista);
     }});
 
     document.getElementById("btnLimpar").addEventListener("click", () => {{
-      ["filtroOp", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+      ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
         document.getElementById(id).value = "";
       }});
       atualizarVista();
@@ -669,9 +731,13 @@ def main():
         raise RuntimeError(f"Coluna de adjudicatário não encontrada. Colunas: {list(df.columns)}")
 
     col_concorrentes = encontrar_coluna(list(df.columns), ["concorrentes"], ["concorrent"])
+    col_cpv = encontrar_coluna(list(df.columns), ["CPV", "cpv"], ["cpv"])
+    col_obj = encontrar_coluna(list(df.columns), ["objectoContrato", "objetoContrato"], ["objecto", "objeto"])
+    col_desc = encontrar_coluna(list(df.columns), ["descContrato", "descricaoContrato"], ["desccontrato", "descricao"])
 
     nifs_col = []
     ops_col = []
+    classe_col = []
     nos_part_col = []
     nos_est_col = []
     cla_part_col = []
@@ -680,13 +746,20 @@ def main():
     for _, row in df.iterrows():
         val_adj = "" if pd.isna(row[col_adjudicatario]) else str(row[col_adjudicatario])
         val_conc = "" if (not col_concorrentes or pd.isna(row[col_concorrentes])) else str(row[col_concorrentes])
+        val_cpv = "" if (not col_cpv or pd.isna(row[col_cpv])) else str(row[col_cpv])
+        val_obj = "" if (not col_obj or pd.isna(row[col_obj])) else str(row[col_obj])
+        val_desc = "" if (not col_desc or pd.isna(row[col_desc])) else str(row[col_desc])
 
         nifs, ops = identificar_operadoras(val_adj)
+        cpv_id, cpv_desc, cpv_div = extrair_cpv_info(val_cpv)
+        classe = classificar_telco_it(cpv_id, cpv_div, cpv_desc, val_obj, val_desc)
+
         nos_part, nos_est = avaliar_entidade(val_adj, val_conc, NIF_NOS, ["NOS"])
         cla_part, cla_est = avaliar_entidade(val_adj, val_conc, NIF_CLARANET, ["Claranet"])
 
         nifs_col.append("; ".join(nifs))
         ops_col.append("; ".join(ops))
+        classe_col.append(classe)
         nos_part_col.append(nos_part)
         nos_est_col.append(nos_est)
         cla_part_col.append(cla_part)
@@ -694,12 +767,13 @@ def main():
 
     df_enriquecido = df.copy()
     df_enriquecido.insert(0, "operadora", ops_col)
-    df_enriquecido.insert(1, "nos_participou", nos_part_col)
-    df_enriquecido.insert(2, "nos_estado", nos_est_col)
-    df_enriquecido.insert(3, "claranet_participou", cla_part_col)
-    df_enriquecido.insert(4, "claranet_estado", cla_est_col)
-    df_enriquecido.insert(5, "nif_detetado", nifs_col)
-    df_enriquecido.insert(6, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+    df_enriquecido.insert(1, "classe_portefolio", classe_col)
+    df_enriquecido.insert(2, "nos_participou", nos_part_col)
+    df_enriquecido.insert(3, "nos_estado", nos_est_col)
+    df_enriquecido.insert(4, "claranet_participou", cla_part_col)
+    df_enriquecido.insert(5, "claranet_estado", cla_est_col)
+    df_enriquecido.insert(6, "nif_detetado", nifs_col)
+    df_enriquecido.insert(7, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
     df_vista = df_enriquecido[
         (df_enriquecido["operadora"] != "")
