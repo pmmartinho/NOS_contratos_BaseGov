@@ -233,9 +233,9 @@ def agregar_para_dashboard(df_vista):
         if col_preco and soma_preco > 0:
             base_row[col_preco] = f"{soma_preco:.2f}"
 
-        soma_base = grp["_base_num"].sum()
-        if col_preco_base and soma_base > 0:
-            base_row[col_preco_base] = f"{soma_base:.2f}"
+        valores_base_validos = [v for v in grp["_base_num"] if v > 0]
+        if col_preco_base and valores_base_validos:
+            base_row[col_preco_base] = f"{max(valores_base_validos):.2f}"
 
         if col_adj:
             valores_ent = {}
