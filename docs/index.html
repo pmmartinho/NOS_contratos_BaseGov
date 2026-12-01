@@ -113,7 +113,7 @@
   <div class="container">
     <h1>Contratos Públicos Telecom &amp; IT (2026) — NOS, MEO, Vodafone &amp; Claranet</h1>
     <div class="meta">
-      Fonte: contratos2026.xlsx (atualizado: 2026-11-29T14:53:37.465000+00:00) · Gerado em: 2026-12-01 13:23 UTC
+      Fonte: contratos2026.xlsx (atualizado: 2026-11-29T14:53:37.465000+00:00) · Gerado em: 2026-12-01 13:54 UTC
     </div>
 
     <div class="kpis" id="kpis"></div>
@@ -127,6 +127,11 @@
         <h3 style="margin-top:0">Valor Contratual Total (€) por Entidade (Filtro Atual)</h3>
         <canvas id="chartValor"></canvas>
       </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 20px;">
+      <h3 style="margin-top:0">Visão Mensal — Contratos por Mês (Filtro Atual)</h3>
+      <canvas id="chartMensal"></canvas>
     </div>
 
     <div class="card">
@@ -209,8 +214,6 @@
           <thead>
             <tr>
               <th>Entidade</th>
-              <th>Situação NOS</th>
-              <th>Situação Claranet</th>
               <th>Data Publicação</th>
               <th>Data Celebração</th>
               <th>Tipo de Contrato</th>
@@ -222,6 +225,8 @@
               <th>Descritivo Contrato</th>
               <th class="num">Preço Base (€)</th>
               <th class="num">Preço Contratual (€)</th>
+              <th>Situação NOS</th>
+              <th>Situação Claranet</th>
             </tr>
           </thead>
           <tbody id="tabelaCorpo"></tbody>
@@ -236,6 +241,7 @@
     const fmtEur = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR", maximumFractionDigits: 2 });
     let chartContratos = null;
     let chartValor = null;
+    let chartMensal = null;
 
     function explodeOp(item) {
       return (item.operadora || "").split("; ").map(s => s.trim()).filter(Boolean);
@@ -337,6 +343,48 @@
       });
     }
 
+    function obterMesChave(item) {
+      const refData = item.dataCelebracao || item.dataPublicacao || "";
+      const m = refData.match(/^(\d{4}-\d{2})/);
+      return m ? m[1] : "";
+    }
+
+    function renderChartMensal(lista) {
+      const contagemMes = {};
+      lista.forEach(item => {
+        const mes = obterMesChave(item);
+        if (mes) {
+          contagemMes[mes] = (contagemMes[mes] || 0) + 1;
+        }
+      });
+
+      const mesesOrdenados = Object.keys(contagemMes).sort();
+      const valores = mesesOrdenados.map(m => contagemMes[m]);
+
+      if (chartMensal) chartMensal.destroy();
+
+      chartMensal = new Chart(document.getElementById("chartMensal"), {
+        type: "line",
+        data: {
+          labels: mesesOrdenados,
+          datasets: [{
+            label: "Nº de contratos",
+            data: valores,
+            borderColor: "#38bdf8",
+            backgroundColor: "#38bdf833",
+            tension: 0.25,
+            fill: true
+          }]
+        },
+        options: {
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { beginAtZero: true, ticks: { precision: 0 } }
+          }
+        }
+      });
+    }
+
     function badgeEstado(st) {
       if (st === "Ganhou") return `<span class="badge badge-ok">${escapeHtml(st)}</span>`;
       if (st === "Concorreu e perdeu") return `<span class="badge badge-warn">${escapeHtml(st)}</span>`;
@@ -347,6 +395,7 @@
       const filtrados = obterFiltrados();
       renderKpis(filtrados);
       renderCharts(filtrados);
+      renderChartMensal(filtrados);
 
       const maxMostrar = 500;
       const mostrado = Math.min(filtrados.length, maxMostrar);
@@ -357,8 +406,6 @@
       tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
         <tr>
           <td><span class="badge">${escapeHtml(r.operadora || "—")}</span></td>
-          <td>${badgeEstado(r.nosEstado)}</td>
-          <td>${badgeEstado(r.claranetEstado)}</td>
           <td class="nowrap">${escapeHtml(r.dataPublicacao)}</td>
           <td class="nowrap">${escapeHtml(r.dataCelebracao)}</td>
           <td>${escapeHtml(r.tipoContrato)}</td>
@@ -370,6 +417,8 @@
           <td class="col-text">${escapeHtml(r.descritivo)}</td>
           <td class="num">${formatarPreco(r.precoBase)}</td>
           <td class="num">${formatarPreco(r.preco)}</td>
+          <td>${badgeEstado(r.nosEstado)}</td>
+          <td>${badgeEstado(r.claranetEstado)}</td>
         </tr>
       `).join("");
     }
