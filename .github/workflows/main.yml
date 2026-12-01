@@ -25,8 +25,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install pandas requests openpyxl
 
-      - name: Executar monitor NOS
-        run: python monitor_nos.py
+      - name: Executar monitor e dashboard
+        run: |
+          python monitor_nos.py
+          python analise_perdas_nos.py
 
       - name: Guardar histórico, Excel e dashboard no repositório
         run: |
