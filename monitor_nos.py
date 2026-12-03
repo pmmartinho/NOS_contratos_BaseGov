@@ -151,94 +151,6 @@ def classificar_telco_it(cpv_id, cpv_div, cpv_desc, objeto, descritivo):
     return "Outro / Não classificado"
 
 
-def classificar_administracao(adjudicante_raw):
-    raw = str(adjudicante_raw or "")
-    tipo = extrair_campo_pipe(raw, "tipoEntidade").lower()
-    nome = (extrair_campo_pipe(raw, "descEntContrato") or raw).lower()
-    nif = extrair_campo_pipe(raw, "nifEntContrato").strip()
-
-    if "autoridade local" in tipo:
-        return "Administração Pública Local"
-    if "administração central" in tipo or "domínio da defesa" in tipo:
-        return "Administração Pública Central"
-    if "autoridade regional" in tipo:
-        return "Administração Regional"
-
-    padroes_local = [
-        r"\bmunic[ií]pio\b",
-        r"\bc[aâ]mara municipal\b",
-        r"\bjunta de freguesia\b",
-        r"\bfreguesia de\b",
-        r"\bservi[cç]os municipalizados\b",
-        r"\bcomunidade intermunicipal\b",
-        r"\b[aá]rea metropolitana\b",
-        r"\bassocia[cç][aã]o de munic[ií]pios\b",
-        r"\bempresa municipal\b",
-        r"\beim\b",
-        r"\bemt\b",
-        r"\b,\s*e\.?m\.?(?:,|\s|$)",
-        r"\b,\s*e\.?i\.?m\.?(?:,|\s|$)",
-        r"\bpol[ií]cia municipal\b",
-        r"\bteatro municipal\b",
-    ]
-    if any(re.search(p, nome) for p in padroes_local):
-        return "Administração Pública Local"
-
-    padroes_central = [
-        r"\bminist[eé]rio\b",
-        r"\bdire[cç][aã]o[- ]geral\b",
-        r"\bdire[cç][aã]o executiva\b",
-        r"\bsecretaria[- ]geral\b",
-        r"\bautoridade tribut[aá]ria\b",
-        r"\bseguran[cç]a social\b",
-        r"\binstituto p[uú]blico\b",
-        r"\bi\.?p\.?(?:,|\s|$)",
-        r"\bunidade local de sa[uú]de\b",
-        r"\bcentro hospitalar\b",
-        r"\bhospital\b",
-        r"\binstituto portugu[eê]s de oncologia\b",
-        r"\bipo\b",
-        r"\bagrupamento de escolas\b",
-        r"\bescola secund[aá]ria\b",
-        r"\bescola b[aá]sica\b",
-        r"\buniversidade\b",
-        r"\binstituto polit[eé]cnico\b",
-        r"\bestado[- ]maior\b",
-        r"\bex[eé]rcito\b",
-        r"\bmarinha\b",
-        r"\bfor[cç]a a[eé]rea\b",
-        r"\bguarda nacional republicana\b",
-        r"\bpol[ií]cia de seguran[cç]a p[uú]blica\b",
-        r"\bpol[ií]cia judici[aá]ria\b",
-        r"\bcomiss[aã]o de coordena[cç][aã]o e desenvolvimento regional\b",
-        r"\bccdr\b",
-        r"\bicnf\b",
-        r"\binem\b",
-        r"\binfarmed\b",
-        r"\bspms\b",
-        r"\bespap\b",
-        r"\bama\b",
-        r"\barte\s*-",
-        r"\bbanco de portugal\b",
-        r"\banacom\b",
-        r"\bautoridade nacional de comunica[cç][oõ]es\b",
-        r"\binfraestruturas de portugal\b",
-        r"\bmuseus e monumentos de portugal\b",
-        r"\bconselho superior\b",
-        r"\btribunal\b",
-        r"\bprocuradoria\b",
-        r"\bassembleia da rep[uú]blica\b",
-        r"\bpresid[eê]ncia do conselho\b",
-    ]
-    if nif.startswith("600") or any(re.search(p, nome) for p in padroes_central):
-        return "Administração Pública Central"
-
-    if any(k in nome for k in ["região autónoma", "regiao autonoma", "governo regional", "secretaria regional"]):
-        return "Administração Regional"
-
-    return "Outra / Não classificada"
-
-
 def parse_preco(valor):
     if valor is None or pd.isna(valor):
         return None
@@ -321,6 +233,9 @@ def agregar_para_dashboard(df_vista):
         if col_preco and soma_preco > 0:
             base_row[col_preco] = f"{soma_preco:.2f}"
 
+        soma_base = grp["_base_num"].sum()
+        if col_preco_base and soma_base > 0:
+            base_row[col_preco_base] = f"{soma_base:.2f}"
         valores_base_validos = [v for v in grp["_base_num"] if v > 0]
         if col_preco_base and valores_base_validos:
             base_row[col_preco_base] = f"{max(valores_base_validos):.2f}"
@@ -346,12 +261,6 @@ def agregar_para_dashboard(df_vista):
                 base_row["_entidade_agregada"] = ""
         else:
             base_row["_entidade_agregada"] = ""
-
-        tipos_adm = sorted({str(v).strip() for v in grp.get("tipo_administracao", []) if str(v).strip()})
-        if len(tipos_adm) > 1:
-            base_row["tipo_administracao"] = "Mista (" + " / ".join(tipos_adm) + ")"
-        elif len(tipos_adm) == 1:
-            base_row["tipo_administracao"] = tipos_adm[0]
 
         linhas_agregadas.append(base_row)
 
@@ -398,7 +307,6 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         registos.append({
             "operadora": str(row.get("operadora", "") or ""),
             "classePortfolio": str(row.get("classe_portefolio", "Outro / Não classificado") or "Outro / Não classificado"),
-            "tipoAdmin": str(row.get("tipo_administracao", "Outra / Não classificada") or "Outra / Não classificada"),
             "nosEstado": str(row.get("nos_estado", "") or ""),
             "claranetEstado": str(row.get("claranet_estado", "") or ""),
             "id": val_str(row, col_id),
@@ -418,72 +326,72 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     payload_json = json.dumps(registos, ensure_ascii=False).replace("</", "<\\/")
     gerado_em = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-    template = """<!DOCTYPE html>
+    html = f"""<!DOCTYPE html>
 <html lang="pt">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Contratos Públicos Telecom & IT 2026 — NOS, MEO, Vodafone & Claranet</title>
+  <title>Contratos Públicos Telecom &amp; IT 2026 — NOS, MEO, Vodafone &amp; Claranet</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
-    :root {
+    :root {{
       --bg: #0f172a;
       --card: #1e293b;
       --border: #334155;
       --text: #f8fafc;
       --muted: #94a3b8;
-    }
-    * { box-sizing: border-box; }
-    body {
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       padding: 20px;
-    }
-    .container { max-width: 1580px; margin: 0 auto; }
-    h1 { margin: 0 0 6px; font-size: 1.5rem; }
-    .meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }
-    .kpis {
+    }}
+    .container {{ max-width: 1580px; margin: 0 auto; }}
+    h1 {{ margin: 0 0 6px; font-size: 1.5rem; }}
+    .meta {{ color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }}
+    .kpis {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
       gap: 14px;
       margin-bottom: 20px;
-    }
-    .card {
+    }}
+    .card {{
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 16px;
-    }
-    .kpi-label { color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }
-    .kpi-val { font-size: 1.45rem; font-weight: 700; margin-top: 6px; }
-    .kpi-sub { color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
-    .grid-2 {
+    }}
+    .kpi-label {{ color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }}
+    .kpi-val {{ font-size: 1.45rem; font-weight: 700; margin-top: 6px; }}
+    .kpi-sub {{ color: var(--muted); font-size: 0.8rem; margin-top: 4px; }}
+    .grid-2 {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 16px;
       margin-bottom: 20px;
-    }
-    .filters {
+    }}
+    .filters {{
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
       align-items: end;
-    }
-    .filter-group {
+    }}
+    .filter-group {{
       display: flex;
       flex-direction: column;
       gap: 4px;
-    }
-    .filter-group label {
+    }}
+    .filter-group label {{
       font-size: 0.72rem;
       color: var(--muted);
       text-transform: uppercase;
       letter-spacing: 0.03em;
-    }
-    select, input, button {
+    }}
+    select, input, button {{
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -491,19 +399,19 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       padding: 8px 10px;
       font-size: 0.85rem;
       width: 100%;
-    }
-    button { cursor: pointer; background: #334155; font-weight: 600; }
-    button:hover { background: #475569; }
-    .results-bar { color: var(--muted); font-size: 0.82rem; margin-bottom: 10px; }
-    .table-wrap { overflow-x: auto; max-height: 70vh; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-    th, td {
+    }}
+    button {{ cursor: pointer; background: #334155; font-weight: 600; }}
+    button:hover {{ background: #475569; }}
+    .results-bar {{ color: var(--muted); font-size: 0.82rem; margin-bottom: 10px; }}
+    .table-wrap {{ overflow-x: auto; max-height: 70vh; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; }}
+    th, td {{
       text-align: left;
       padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: top;
-    }
-    th {
+    }}
+    th {{
       color: var(--muted);
       font-weight: 600;
       position: sticky;
@@ -511,8 +419,8 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       background: var(--card);
       white-space: nowrap;
       z-index: 1;
-    }
-    .badge {
+    }}
+    .badge {{
       display: inline-block;
       padding: 2px 8px;
       border-radius: 999px;
@@ -521,19 +429,19 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       background: #0ea5e933;
       color: #7dd3fc;
       white-space: nowrap;
-    }
-    .badge-warn { background: #f59e0b33; color: #fcd34d; }
-    .badge-ok { background: #22c55e33; color: #86efac; }
-    .num { text-align: right; white-space: nowrap; }
-    .nowrap { white-space: nowrap; }
-    .col-text { min-width: 220px; max-width: 340px; }
+    }}
+    .badge-warn {{ background: #f59e0b33; color: #fcd34d; }}
+    .badge-ok {{ background: #22c55e33; color: #86efac; }}
+    .num {{ text-align: right; white-space: nowrap; }}
+    .nowrap {{ white-space: nowrap; }}
+    .col-text {{ min-width: 220px; max-width: 340px; }}
   </style>
 </head>
 <body>
   <div class="container">
-    <h1>Contratos Públicos Telecom & IT (2026) — NOS, MEO, Vodafone & Claranet</h1>
+    <h1>Contratos Públicos Telecom &amp; IT (2026) — NOS, MEO, Vodafone &amp; Claranet</h1>
     <div class="meta">
-      Fonte: __TITULO_ORIGEM__ (atualizado: __DATA_ATUALIZACAO__) · Gerado em: __GERADO_EM__
+      Fonte: {titulo_origem} (atualizado: {data_atualizacao_fonte}) · Gerado em: {gerado_em}
     </div>
 
     <div class="kpis" id="kpis"></div>
@@ -572,17 +480,6 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
           <label for="filtroClasse">Classe Portefólio</label>
           <select id="filtroClasse">
             <option value="">Todas</option>
-          </select>
-        </div>
-
-        <div class="filter-group">
-          <label for="filtroAdmin">Administração Pública</label>
-          <select id="filtroAdmin">
-            <option value="">Todas</option>
-            <option value="Administração Pública Local">Administração Pública Local</option>
-            <option value="Administração Pública Central">Administração Pública Central</option>
-            <option value="Administração Regional">Administração Regional</option>
-            <option value="Outra / Não classificada">Outra / Não classificada</option>
           </select>
         </div>
 
@@ -640,7 +537,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         </div>
 
         <div class="filter-group">
-          <label> </label>
+          <label>&nbsp;</label>
           <button id="btnLimpar" type="button">Limpar filtros</button>
         </div>
       </div>
@@ -653,7 +550,6 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
             <tr>
               <th>Entidade</th>
               <th>Classe Portefólio</th>
-              <th>Administração Pública</th>
               <th>Data Publicação</th>
               <th>Data Celebração</th>
               <th>Tipo de Contrato</th>
@@ -676,45 +572,44 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
   </div>
 
   <script>
-    const DADOS = __PAYLOAD_JSON__;
+    const DADOS = {payload_json};
     const OPS = ["NOS", "MEO", "VODAFONE", "CLARANET"];
-    const fmtEur = new Intl.NumberFormat("pt-PT", { style: "currency", currency: "EUR", maximumFractionDigits: 2 });
+    const fmtEur = new Intl.NumberFormat("pt-PT", {{ style: "currency", currency: "EUR", maximumFractionDigits: 2 }});
     let chartContratos = null;
     let chartValor = null;
     let chartMensal = null;
 
-    function explodeOp(item) {
+    function explodeOp(item) {{
       return (item.operadora || "").split("; ").map(s => s.trim()).filter(Boolean);
-    }
+    }}
 
-    function escapeHtml(str) {
+    function escapeHtml(str) {{
       return String(str || "")
-        .replace(/&/g, "&")
-        .replace(/</g, "<")
-        .replace(/>/g, ">")
-        .replace(/"/g, """);
-    }
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }}
 
-    function formatarPreco(val) {
+    function formatarPreco(val) {{
       if (val === null || val === undefined || Number.isNaN(val)) return "—";
       return fmtEur.format(val);
-    }
+    }}
 
-    function popularSelect(idSelect, campo) {
+    function popularSelect(idSelect, campo) {{
       const valores = [...new Set(DADOS.map(d => d[campo]).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt"));
       const sel = document.getElementById(idSelect);
-      valores.forEach(v => {
+      valores.forEach(v => {{
         const opt = document.createElement("option");
         opt.value = v;
         opt.textContent = v;
         sel.appendChild(opt);
-      });
-    }
+      }});
+    }}
 
-    function obterFiltrados() {
+    function obterFiltrados() {{
       const opSel = document.getElementById("filtroOp").value;
       const clsSel = document.getElementById("filtroClasse").value;
-      const admSel = document.getElementById("filtroAdmin").value;
       const nosSel = document.getElementById("filtroNos").value;
       const claSel = document.getElementById("filtroClaranet").value;
       const tipoSel = document.getElementById("filtroTipoContrato").value;
@@ -725,10 +620,9 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       const celAte = document.getElementById("celAte").value;
       const q = document.getElementById("pesquisa").value.trim().toLowerCase();
 
-      return DADOS.filter(r => {
+      return DADOS.filter(r => {{
         if (opSel && !explodeOp(r).includes(opSel)) return false;
         if (clsSel && r.classePortfolio !== clsSel) return false;
-        if (admSel && !String(r.tipoAdmin || "").includes(admSel)) return false;
         if (nosSel && r.nosEstado !== nosSel) return false;
         if (claSel && r.claranetEstado !== claSel) return false;
         if (tipoSel && r.tipoContrato !== tipoSel) return false;
@@ -737,30 +631,30 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         if (pubAte && (!r.dataPublicacao || r.dataPublicacao > pubAte)) return false;
         if (celDe && (!r.dataCelebracao || r.dataCelebracao < celDe)) return false;
         if (celAte && (!r.dataCelebracao || r.dataCelebracao > celAte)) return false;
-        if (q) {
-          const alvo = `${r.entidade} ${r.classePortfolio} ${r.tipoAdmin} ${r.vencedor} ${r.concorrentes} ${r.objeto} ${r.descritivo} ${r.procedimento} ${r.tipoContrato} ${r.nosEstado} ${r.claranetEstado}`.toLowerCase();
+        if (q) {{
+          const alvo = `${{r.entidade}} ${{r.classePortfolio}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
           if (!alvo.includes(q)) return false;
-        }
+        }}
         return true;
-      });
-    }
+      }});
+    }}
 
-    function renderKpis(lista) {
+    function renderKpis(lista) {{
       const el = document.getElementById("kpis");
-      el.innerHTML = OPS.map(op => {
+      el.innerHTML = OPS.map(op => {{
         const rows = lista.filter(d => explodeOp(d).includes(op));
         const totalValor = rows.reduce((acc, r) => acc + (r.preco || 0), 0);
         return `
           <div class="card">
-            <div class="kpi-label">${op}</div>
-            <div class="kpi-val">${rows.length} contratos</div>
-            <div class="kpi-sub">Valor contratual: ${fmtEur.format(totalValor)}</div>
+            <div class="kpi-label">${{op}}</div>
+            <div class="kpi-val">${{rows.length}} contratos</div>
+            <div class="kpi-sub">Valor contratual: ${{fmtEur.format(totalValor)}}</div>
           </div>
         `;
-      }).join("");
-    }
+      }}).join("");
+    }}
 
-    function renderCharts(lista) {
+    function renderCharts(lista) {{
       const counts = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).length);
       const values = OPS.map(op => lista.filter(d => explodeOp(d).includes(op)).reduce((a, b) => a + (b.preco || 0), 0));
       const cores = ["#38bdf8", "#a78bfa", "#f87171", "#34d399"];
@@ -768,74 +662,74 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       if (chartContratos) chartContratos.destroy();
       if (chartValor) chartValor.destroy();
 
-      chartContratos = new Chart(document.getElementById("chartContratos"), {
+      chartContratos = new Chart(document.getElementById("chartContratos"), {{
         type: "bar",
-        data: {
+        data: {{
           labels: OPS,
-          datasets: [{ label: "Nº de contratos", data: counts, backgroundColor: cores }]
-        },
-        options: { plugins: { legend: { display: false } } }
-      });
+          datasets: [{{ label: "Nº de contratos", data: counts, backgroundColor: cores }}]
+        }},
+        options: {{ plugins: {{ legend: {{ display: false }} }} }}
+      }});
 
-      chartValor = new Chart(document.getElementById("chartValor"), {
+      chartValor = new Chart(document.getElementById("chartValor"), {{
         type: "bar",
-        data: {
+        data: {{
           labels: OPS,
-          datasets: [{ label: "Valor (€)", data: values, backgroundColor: cores }]
-        },
-        options: { plugins: { legend: { display: false } } }
-      });
-    }
+          datasets: [{{ label: "Valor (€)", data: values, backgroundColor: cores }}]
+        }},
+        options: {{ plugins: {{ legend: {{ display: false }} }} }}
+      }});
+    }}
 
-    function obterMesChave(item) {
+    function obterMesChave(item) {{
       const refData = item.dataCelebracao || item.dataPublicacao || "";
-      const m = refData.match(/^(\d{4}-\d{2})/);
+      const m = refData.match(/^(\\d{{4}}-\\d{{2}})/);
       return m ? m[1] : "";
-    }
+    }}
 
-    function renderChartMensal(lista) {
-      const contagemMes = {};
-      lista.forEach(item => {
+    function renderChartMensal(lista) {{
+      const contagemMes = {{}};
+      lista.forEach(item => {{
         const mes = obterMesChave(item);
-        if (mes) {
+        if (mes) {{
           contagemMes[mes] = (contagemMes[mes] || 0) + 1;
-        }
-      });
+        }}
+      }});
 
       const mesesOrdenados = Object.keys(contagemMes).sort();
       const valores = mesesOrdenados.map(m => contagemMes[m]);
 
       if (chartMensal) chartMensal.destroy();
 
-      chartMensal = new Chart(document.getElementById("chartMensal"), {
+      chartMensal = new Chart(document.getElementById("chartMensal"), {{
         type: "line",
-        data: {
+        data: {{
           labels: mesesOrdenados,
-          datasets: [{
+          datasets: [{{
             label: "Nº de contratos",
             data: valores,
             borderColor: "#38bdf8",
             backgroundColor: "#38bdf833",
             tension: 0.25,
             fill: true
-          }]
-        },
-        options: {
-          plugins: { legend: { display: false } },
-          scales: {
-            y: { beginAtZero: true, ticks: { precision: 0 } }
-          }
-        }
-      });
-    }
+          }}]
+        }},
+        options: {{
+          plugins: {{ legend: {{ display: false }} }},
+          scales: {{
+            y: {{ beginAtZero: true, ticks: {{ precision: 0 }} }}
+          }}
+        }}
+      }});
+    }}
 
-    function badgeEstado(st) {
-      if (st === "Ganhou") return `<span class="badge badge-ok">${escapeHtml(st)}</span>`;
-      if (st === "Concorreu e perdeu") return `<span class="badge badge-warn">${escapeHtml(st)}</span>`;
-      return `<span class="badge">${escapeHtml(st || "—")}</span>`;
-    }
+    function badgeEstado(st) {{
+      if (st === "Ganhou") return `<span class="badge badge-ok">${{escapeHtml(st)}}</span>`;
+      if (st === "Concorreu e perdeu") return `<span class="badge badge-warn">${{escapeHtml(st)}}</span>`;
+      return `<span class="badge">${{escapeHtml(st || "—")}}</span>`;
+    }}
 
-    function atualizarVista() {
+    function atualizarVista() {{
       const filtrados = obterFiltrados();
       renderKpis(filtrados);
       renderCharts(filtrados);
@@ -844,30 +738,29 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       const maxMostrar = 500;
       const mostrado = Math.min(filtrados.length, maxMostrar);
       document.getElementById("contagemResultados").textContent =
-        `A mostrar ${mostrado} de ${filtrados.length} registos encontrados (total no dashboard: ${DADOS.length}).`;
+        `A mostrar ${{mostrado}} de ${{filtrados.length}} registos encontrados (total no dashboard: ${{DADOS.length}}).`;
 
       const tbody = document.getElementById("tabelaCorpo");
       tbody.innerHTML = filtrados.slice(0, maxMostrar).map(r => `
         <tr>
-          <td><span class="badge">${escapeHtml(r.operadora || "—")}</span></td>
-          <td><span class="badge">${escapeHtml(r.classePortfolio)}</span></td>
-          <td><span class="badge">${escapeHtml(r.tipoAdmin)}</span></td>
-          <td class="nowrap">${escapeHtml(r.dataPublicacao)}</td>
-          <td class="nowrap">${escapeHtml(r.dataCelebracao)}</td>
-          <td>${escapeHtml(r.tipoContrato)}</td>
-          <td>${escapeHtml(r.procedimento)}</td>
-          <td class="col-text">${escapeHtml(r.entidade)}</td>
-          <td class="col-text">${escapeHtml(r.vencedor)}</td>
-          <td class="col-text">${escapeHtml(r.concorrentes)}</td>
-          <td class="col-text">${escapeHtml(r.objeto)}</td>
-          <td class="col-text">${escapeHtml(r.descritivo)}</td>
-          <td class="num">${formatarPreco(r.precoBase)}</td>
-          <td class="num">${formatarPreco(r.preco)}</td>
-          <td>${badgeEstado(r.nosEstado)}</td>
-          <td>${badgeEstado(r.claranetEstado)}</td>
+          <td><span class="badge">${{escapeHtml(r.operadora || "—")}}</span></td>
+          <td><span class="badge">${{escapeHtml(r.classePortfolio)}}</span></td>
+          <td class="nowrap">${{escapeHtml(r.dataPublicacao)}}</td>
+          <td class="nowrap">${{escapeHtml(r.dataCelebracao)}}</td>
+          <td>${{escapeHtml(r.tipoContrato)}}</td>
+          <td>${{escapeHtml(r.procedimento)}}</td>
+          <td class="col-text">${{escapeHtml(r.entidade)}}</td>
+          <td class="col-text">${{escapeHtml(r.vencedor)}}</td>
+          <td class="col-text">${{escapeHtml(r.concorrentes)}}</td>
+          <td class="col-text">${{escapeHtml(r.objeto)}}</td>
+          <td class="col-text">${{escapeHtml(r.descritivo)}}</td>
+          <td class="num">${{formatarPreco(r.precoBase)}}</td>
+          <td class="num">${{formatarPreco(r.preco)}}</td>
+          <td>${{badgeEstado(r.nosEstado)}}</td>
+          <td>${{badgeEstado(r.claranetEstado)}}</td>
         </tr>
       `).join("");
-    }
+    }}
 
     popularSelect("filtroClasse", "classePortfolio");
     popularSelect("filtroNos", "nosEstado");
@@ -876,30 +769,21 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     popularSelect("filtroProc", "procedimento");
     atualizarVista();
 
-    ["filtroOp", "filtroClasse", "filtroAdmin", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {
+    ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
       document.getElementById(id).addEventListener("input", atualizarVista);
       document.getElementById(id).addEventListener("change", atualizarVista);
-    });
+    }});
 
-    document.getElementById("btnLimpar").addEventListener("click", () => {
-      ["filtroOp", "filtroClasse", "filtroAdmin", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {
+    document.getElementById("btnLimpar").addEventListener("click", () => {{
+      ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
         document.getElementById(id).value = "";
-      });
+      }});
       atualizarVista();
-    });
+    }});
   </script>
 </body>
 </html>
 """
-
-    html = (
-        template
-        .replace("__TITULO_ORIGEM__", str(titulo_origem))
-        .replace("__DATA_ATUALIZACAO__", str(data_atualizacao_fonte))
-        .replace("__GERADO_EM__", gerado_em)
-        .replace("__PAYLOAD_JSON__", payload_json)
-    )
-
     with open(DASHBOARD_FILE, "w", encoding="utf-8") as f:
         f.write(html)
 
@@ -915,7 +799,6 @@ def main():
     if not col_adjudicatario:
         raise RuntimeError(f"Coluna de adjudicatário não encontrada. Colunas: {list(df.columns)}")
 
-    col_adjudicante = encontrar_coluna(list(df.columns), ["adjudicante"], ["adjudicante"])
     col_concorrentes = encontrar_coluna(list(df.columns), ["concorrentes"], ["concorrent"])
     col_cpv = encontrar_coluna(list(df.columns), ["CPV", "cpv"], ["cpv"])
     col_obj = encontrar_coluna(list(df.columns), ["objectoContrato", "objetoContrato"], ["objecto", "objeto"])
@@ -924,7 +807,6 @@ def main():
     nifs_col = []
     ops_col = []
     classe_col = []
-    admin_col = []
     nos_part_col = []
     nos_est_col = []
     cla_part_col = []
@@ -932,7 +814,6 @@ def main():
 
     for _, row in df.iterrows():
         val_adj = "" if pd.isna(row[col_adjudicatario]) else str(row[col_adjudicatario])
-        val_adjudicante = "" if (not col_adjudicante or pd.isna(row[col_adjudicante])) else str(row[col_adjudicante])
         val_conc = "" if (not col_concorrentes or pd.isna(row[col_concorrentes])) else str(row[col_concorrentes])
         val_cpv = "" if (not col_cpv or pd.isna(row[col_cpv])) else str(row[col_cpv])
         val_obj = "" if (not col_obj or pd.isna(row[col_obj])) else str(row[col_obj])
@@ -941,7 +822,6 @@ def main():
         nifs, ops = identificar_operadoras(val_adj)
         cpv_id, cpv_desc, cpv_div = extrair_cpv_info(val_cpv)
         classe = classificar_telco_it(cpv_id, cpv_div, cpv_desc, val_obj, val_desc)
-        tipo_admin = classificar_administracao(val_adjudicante)
 
         nos_part, nos_est = avaliar_entidade(val_adj, val_conc, NIF_NOS, ["NOS"])
         cla_part, cla_est = avaliar_entidade(val_adj, val_conc, NIF_CLARANET, ["Claranet"])
@@ -949,7 +829,6 @@ def main():
         nifs_col.append("; ".join(nifs))
         ops_col.append("; ".join(ops))
         classe_col.append(classe)
-        admin_col.append(tipo_admin)
         nos_part_col.append(nos_part)
         nos_est_col.append(nos_est)
         cla_part_col.append(cla_part)
@@ -958,13 +837,12 @@ def main():
     df_enriquecido = df.copy()
     df_enriquecido.insert(0, "operadora", ops_col)
     df_enriquecido.insert(1, "classe_portefolio", classe_col)
-    df_enriquecido.insert(2, "tipo_administracao", admin_col)
-    df_enriquecido.insert(3, "nos_participou", nos_part_col)
-    df_enriquecido.insert(4, "nos_estado", nos_est_col)
-    df_enriquecido.insert(5, "claranet_participou", cla_part_col)
-    df_enriquecido.insert(6, "claranet_estado", cla_est_col)
-    df_enriquecido.insert(7, "nif_detetado", nifs_col)
-    df_enriquecido.insert(8, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+    df_enriquecido.insert(2, "nos_participou", nos_part_col)
+    df_enriquecido.insert(3, "nos_estado", nos_est_col)
+    df_enriquecido.insert(4, "claranet_participou", cla_part_col)
+    df_enriquecido.insert(5, "claranet_estado", cla_est_col)
+    df_enriquecido.insert(6, "nif_detetado", nifs_col)
+    df_enriquecido.insert(7, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
 
     df_vista = df_enriquecido[
         (df_enriquecido["operadora"] != "")
@@ -989,6 +867,7 @@ def main():
 
     df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
 
+    # Excel mantém-se linha a linha
     with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
         df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
         for op in OPERADORAS_ORDEM:
@@ -996,6 +875,7 @@ def main():
             df_op.to_excel(writer, sheet_name=op, index=False)
         df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
 
+    # Dashboard recebe a vista agregada por procedimento
     gerar_dashboard_html(df_vista, titulo, ultima_mod)
 
     print(f"Total de registos linha a linha na vista principal: {len(df_vista)}")
