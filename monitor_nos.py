@@ -151,6 +151,97 @@ def classificar_telco_it(cpv_id, cpv_div, cpv_desc, objeto, descritivo):
     return "Outro / Não classificado"
 
 
+def classificar_administracao(adjudicante_raw):
+    raw = str(adjudicante_raw or "")
+    tipo = extrair_campo_pipe(raw, "tipoEntidade").lower()
+    nome = (extrair_campo_pipe(raw, "descEntContrato") or raw).lower()
+    nif = extrair_campo_pipe(raw, "nifEntContrato").strip()
+
+    # 1. Metadado oficial do Portal BASE quando preenchido
+    if "autoridade local" in tipo:
+        return "Administração Pública Local"
+    if "administração central" in tipo or "domínio da defesa" in tipo:
+        return "Administração Pública Central"
+    if "autoridade regional" in tipo:
+        return "Administração Regional"
+
+    # 2. Regras por designacao e NIF para entidades locais
+    padroes_local = [
+        r"\bmunic[ií]pio\b",
+        r"\bc[aâ]mara municipal\b",
+        r"\bjunta de freguesia\b",
+        r"\bfreguesia de\b",
+        r"\bservi[cç]os municipalizados\b",
+        r"\bcomunidade intermunicipal\b",
+        r"\b[aá]rea metropolitana\b",
+        r"\bassocia[cç][aã]o de munic[ií]pios\b",
+        r"\bempresa municipal\b",
+        r"\beim\b",
+        r"\bemt\b",
+        r"\b,\s*e\.?m\.?(?:,|\s|$)",
+        r"\b,\s*e\.?i\.?m\.?(?:,|\s|$)",
+        r"\bpol[ií]cia municipal\b",
+        r"\bteatro municipal\b",
+    ]
+    if any(re.search(p, nome) for p in padroes_local):
+        return "Administração Pública Local"
+
+    # 3. Regras por NIF (600...) e designacao para entidades da administracao central
+    padroes_central = [
+        r"\bminist[eé]rio\b",
+        r"\bdire[cç][aã]o[- ]geral\b",
+        r"\bdire[cç][aã]o executiva\b",
+        r"\bsecretaria[- ]geral\b",
+        r"\bautoridade tribut[aá]ria\b",
+        r"\bseguran[cç]a social\b",
+        r"\binstituto p[uú]blico\b",
+        r"\bi\.?p\.?(?:,|\s|$)",
+        r"\bunidade local de sa[uú]de\b",
+        r"\bcentro hospitalar\b",
+        r"\bhospital\b",
+        r"\binstituto portugu[eê]s de oncologia\b",
+        r"\bipo\b",
+        r"\bagrupamento de escolas\b",
+        r"\bescola secund[aá]ria\b",
+        r"\bescola b[aá]sica\b",
+        r"\buniversidade\b",
+        r"\binstituto polit[eé]cnico\b",
+        r"\bestado[- ]maior\b",
+        r"\bex[eé]rcito\b",
+        r"\bmarinha\b",
+        r"\bfor[cç]a a[eé]rea\b",
+        r"\bguarda nacional republicana\b",
+        r"\bpol[ií]cia de seguran[cç]a p[uú]blica\b",
+        r"\bpol[ií]cia judici[aá]ria\b",
+        r"\bcomiss[aã]o de coordena[cç][aã]o e desenvolvimento regional\b",
+        r"\bccdr\b",
+        r"\bicnf\b",
+        r"\binem\b",
+        r"\binfarmed\b",
+        r"\bspms\b",
+        r"\bespap\b",
+        r"\bama\b",
+        r"\barte\s*-",
+        r"\bbanco de portugal\b",
+        r"\banacom\b",
+        r"\bautoridade nacional de comunica[cç][oõ]es\b",
+        r"\binfraestruturas de portugal\b",
+        r"\bmuseus e monumentos de portugal\b",
+        r"\bconselho superior\b",
+        r"\btribunal\b",
+        r"\bprocuradoria\b",
+        r"\bassembleia da rep[uú]blica\b",
+        r"\bpresid[eê]ncia do conselho\b",
+    ]
+    if nif.startswith("600") or any(re.search(p, nome) for p in padroes_central):
+        return "Administração Pública Central"
+
+    if any(k in nome for k in ["região autónoma", "regiao autonoma", "governo regional", "secretaria regional"]):
+        return "Administração Regional"
+
+    return "Outra / Não classificada"
+
+
 def parse_preco(valor):
     if valor is None or pd.isna(valor):
         return None
@@ -259,6 +350,13 @@ def agregar_para_dashboard(df_vista):
         else:
             base_row["_entidade_agregada"] = ""
 
+        # Agregar tipo_administracao caso um concurso envolva mais do que uma esfera
+        tipos_adm = sorted({str(v).strip() for v in grp.get("tipo_administracao", []) if str(v).strip()})
+        if len(tipos_adm) > 1:
+            base_row["tipo_administracao"] = "Mista (" + " / ".join(tipos_adm) + ")"
+        elif len(tipos_adm) == 1:
+            base_row["tipo_administracao"] = tipos_adm[0]
+
         linhas_agregadas.append(base_row)
 
     return pd.DataFrame(linhas_agregadas)
@@ -304,6 +402,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         registos.append({
             "operadora": str(row.get("operadora", "") or ""),
             "classePortfolio": str(row.get("classe_portefolio", "Outro / Não classificado") or "Outro / Não classificado"),
+            "tipoAdmin": str(row.get("tipo_administracao", "Outra / Não classificada") or "Outra / Não classificada"),
             "nosEstado": str(row.get("nos_estado", "") or ""),
             "claranetEstado": str(row.get("claranet_estado", "") or ""),
             "id": val_str(row, col_id),
@@ -328,7 +427,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Contratos Públicos Telecom &amp; IT 2026 — NOS, MEO, Vodafone &amp; Claranet</title>
+  <title>Contratos Públicos Telecom & IT 2026 — NOS, MEO, Vodafone & Claranet</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     :root {{
@@ -436,7 +535,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 </head>
 <body>
   <div class="container">
-    <h1>Contratos Públicos Telecom &amp; IT (2026) — NOS, MEO, Vodafone &amp; Claranet</h1>
+    <h1>Contratos Públicos Telecom & IT (2026) — NOS, MEO, Vodafone & Claranet</h1>
     <div class="meta">
       Fonte: {titulo_origem} (atualizado: {data_atualizacao_fonte}) · Gerado em: {gerado_em}
     </div>
@@ -477,6 +576,17 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
           <label for="filtroClasse">Classe Portefólio</label>
           <select id="filtroClasse">
             <option value="">Todas</option>
+          </select>
+        </div>
+
+        <div class="filter-group">
+          <label for="filtroAdmin">Administração Pública</label>
+          <select id="filtroAdmin">
+            <option value="">Todas</option>
+            <option value="Administração Pública Local">Administração Pública Local</option>
+            <option value="Administração Pública Central">Administração Pública Central</option>
+            <option value="Administração Regional">Administração Regional</option>
+            <option value="Outra / Não classificada">Outra / Não classificada</option>
           </select>
         </div>
 
@@ -534,7 +644,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         </div>
 
         <div class="filter-group">
-          <label>&nbsp;</label>
+          <label> </label>
           <button id="btnLimpar" type="button">Limpar filtros</button>
         </div>
       </div>
@@ -547,6 +657,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
             <tr>
               <th>Entidade</th>
               <th>Classe Portefólio</th>
+              <th>Administração Pública</th>
               <th>Data Publicação</th>
               <th>Data Celebração</th>
               <th>Tipo de Contrato</th>
@@ -582,10 +693,10 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
     function escapeHtml(str) {{
       return String(str || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/&/g, "&")
+        .replace(/</g, "<")
+        .replace(/>/g, ">")
+        .replace(/"/g, """);
     }}
 
     function formatarPreco(val) {{
@@ -607,6 +718,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     function obterFiltrados() {{
       const opSel = document.getElementById("filtroOp").value;
       const clsSel = document.getElementById("filtroClasse").value;
+      const admSel = document.getElementById("filtroAdmin").value;
       const nosSel = document.getElementById("filtroNos").value;
       const claSel = document.getElementById("filtroClaranet").value;
       const tipoSel = document.getElementById("filtroTipoContrato").value;
@@ -620,6 +732,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       return DADOS.filter(r => {{
         if (opSel && !explodeOp(r).includes(opSel)) return false;
         if (clsSel && r.classePortfolio !== clsSel) return false;
+        if (admSel && !String(r.tipoAdmin || "").includes(admSel)) return false;
         if (nosSel && r.nosEstado !== nosSel) return false;
         if (claSel && r.claranetEstado !== claSel) return false;
         if (tipoSel && r.tipoContrato !== tipoSel) return false;
@@ -629,7 +742,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         if (celDe && (!r.dataCelebracao || r.dataCelebracao < celDe)) return false;
         if (celAte && (!r.dataCelebracao || r.dataCelebracao > celAte)) return false;
         if (q) {{
-          const alvo = `${{r.entidade}} ${{r.classePortfolio}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
+          const alvo = `${{r.entidade}} ${{r.classePortfolio}} ${{r.tipoAdmin}} ${{r.vencedor}} ${{r.concorrentes}} ${{r.objeto}} ${{r.descritivo}} ${{r.procedimento}} ${{r.tipoContrato}} ${{r.nosEstado}} ${{r.claranetEstado}}`.toLowerCase();
           if (!alvo.includes(q)) return false;
         }}
         return true;
@@ -742,6 +855,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         <tr>
           <td><span class="badge">${{escapeHtml(r.operadora || "—")}}</span></td>
           <td><span class="badge">${{escapeHtml(r.classePortfolio)}}</span></td>
+          <td><span class="badge">${{escapeHtml(r.tipoAdmin)}}</span></td>
           <td class="nowrap">${{escapeHtml(r.dataPublicacao)}}</td>
           <td class="nowrap">${{escapeHtml(r.dataCelebracao)}}</td>
           <td>${{escapeHtml(r.tipoContrato)}}</td>
@@ -766,13 +880,13 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     popularSelect("filtroProc", "procedimento");
     atualizarVista();
 
-    ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+    ["filtroOp", "filtroClasse", "filtroAdmin", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
       document.getElementById(id).addEventListener("input", atualizarVista);
       document.getElementById(id).addEventListener("change", atualizarVista);
     }});
 
     document.getElementById("btnLimpar").addEventListener("click", () => {{
-      ["filtroOp", "filtroClasse", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
+      ["filtroOp", "filtroClasse", "filtroAdmin", "filtroNos", "filtroClaranet", "filtroTipoContrato", "filtroProc", "pubDe", "pubAte", "celDe", "celAte", "pesquisa"].forEach(id => {{
         document.getElementById(id).value = "";
       }});
       atualizarVista();
@@ -796,6 +910,7 @@ def main():
     if not col_adjudicatario:
         raise RuntimeError(f"Coluna de adjudicatário não encontrada. Colunas: {list(df.columns)}")
 
+    col_adjudicante = encontrar_coluna(list(df.columns), ["adjudicante"], ["adjudicante"])
     col_concorrentes = encontrar_coluna(list(df.columns), ["concorrentes"], ["concorrent"])
     col_cpv = encontrar_coluna(list(df.columns), ["CPV", "cpv"], ["cpv"])
     col_obj = encontrar_coluna(list(df.columns), ["objectoContrato", "objetoContrato"], ["objecto", "objeto"])
@@ -804,6 +919,7 @@ def main():
     nifs_col = []
     ops_col = []
     classe_col = []
+    admin_col = []
     nos_part_col = []
     nos_est_col = []
     cla_part_col = []
@@ -811,74 +927,4 @@ def main():
 
     for _, row in df.iterrows():
         val_adj = "" if pd.isna(row[col_adjudicatario]) else str(row[col_adjudicatario])
-        val_conc = "" if (not col_concorrentes or pd.isna(row[col_concorrentes])) else str(row[col_concorrentes])
-        val_cpv = "" if (not col_cpv or pd.isna(row[col_cpv])) else str(row[col_cpv])
-        val_obj = "" if (not col_obj or pd.isna(row[col_obj])) else str(row[col_obj])
-        val_desc = "" if (not col_desc or pd.isna(row[col_desc])) else str(row[col_desc])
-
-        nifs, ops = identificar_operadoras(val_adj)
-        cpv_id, cpv_desc, cpv_div = extrair_cpv_info(val_cpv)
-        classe = classificar_telco_it(cpv_id, cpv_div, cpv_desc, val_obj, val_desc)
-
-        nos_part, nos_est = avaliar_entidade(val_adj, val_conc, NIF_NOS, ["NOS"])
-        cla_part, cla_est = avaliar_entidade(val_adj, val_conc, NIF_CLARANET, ["Claranet"])
-
-        nifs_col.append("; ".join(nifs))
-        ops_col.append("; ".join(ops))
-        classe_col.append(classe)
-        nos_part_col.append(nos_part)
-        nos_est_col.append(nos_est)
-        cla_part_col.append(cla_part)
-        cla_est_col.append(cla_est)
-
-    df_enriquecido = df.copy()
-    df_enriquecido.insert(0, "operadora", ops_col)
-    df_enriquecido.insert(1, "classe_portefolio", classe_col)
-    df_enriquecido.insert(2, "nos_participou", nos_part_col)
-    df_enriquecido.insert(3, "nos_estado", nos_est_col)
-    df_enriquecido.insert(4, "claranet_participou", cla_part_col)
-    df_enriquecido.insert(5, "claranet_estado", cla_est_col)
-    df_enriquecido.insert(6, "nif_detetado", nifs_col)
-    df_enriquecido.insert(7, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
-
-    df_vista = df_enriquecido[
-        (df_enriquecido["operadora"] != "")
-        | (df_enriquecido["nos_participou"] == "Sim")
-        | (df_enriquecido["claranet_participou"] == "Sim")
-    ].copy()
-
-    col_id = encontrar_coluna(list(df.columns), ["idcontrato", "id", "id_contrato", "ncontrato"])
-
-    vistos = carregar_vistos()
-    novos_registos = []
-
-    for idx, row in df_vista.iterrows():
-        op_prefixo = (row["operadora"] or row["nos_estado"] or row["claranet_estado"]).replace(" ", "")
-        base_id = str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else f"row-{idx}"
-        chave_unica = f"{op_prefixo}:{base_id}"
-        if chave_unica not in vistos:
-            vistos.add(chave_unica)
-            novos_registos.append(row.to_dict())
-
-    guardar_vistos(vistos)
-
-    df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
-
-    # Excel mantém-se linha a linha
-    with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
-        df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
-        for op in OPERADORAS_ORDEM:
-            df_op = df_vista[df_vista["operadora"].str.contains(rf"\b{op}\b", regex=True)]
-            df_op.to_excel(writer, sheet_name=op, index=False)
-        df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
-
-    # Dashboard recebe a vista agregada por procedimento
-    gerar_dashboard_html(df_vista, titulo, ultima_mod)
-
-    print(f"Total de registos linha a linha na vista principal: {len(df_vista)}")
-    print(f"NOS 'Concorreu e perdeu': {len(df_nos_perdeu)}")
-    print(f"Novos registos detetados desde a última execução: {len(novos_registos)}")
-
-
-if __name__ == "__main__":
-    main()
+        val_adjudicante = "" if (not col_adjudicante or pd.isna(row[col_adjudicante])) else
