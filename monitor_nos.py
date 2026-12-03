@@ -927,4 +927,78 @@ def main():
 
     for _, row in df.iterrows():
         val_adj = "" if pd.isna(row[col_adjudicatario]) else str(row[col_adjudicatario])
-        val_adjudicante = "" if (not col_adjudicante or pd.isna(row[col_adjudicante])) else
+        val_adjudicante = "" if (not col_adjudicante or pd.isna(row[col_adjudicante])) else str(row[col_adjudicante])
+        val_conc = "" if (not col_concorrentes or pd.isna(row[col_concorrentes])) else str(row[col_concorrentes])
+        val_cpv = "" if (not col_cpv or pd.isna(row[col_cpv])) else str(row[col_cpv])
+        val_obj = "" if (not col_obj or pd.isna(row[col_obj])) else str(row[col_obj])
+        val_desc = "" if (not col_desc or pd.isna(row[col_desc])) else str(row[col_desc])
+
+        nifs, ops = identificar_operadoras(val_adj)
+        cpv_id, cpv_desc, cpv_div = extrair_cpv_info(val_cpv)
+        classe = classificar_telco_it(cpv_id, cpv_div, cpv_desc, val_obj, val_desc)
+        tipo_admin = classificar_administracao(val_adjudicante)
+
+        nos_part, nos_est = avaliar_entidade(val_adj, val_conc, NIF_NOS, ["NOS"])
+        cla_part, cla_est = avaliar_entidade(val_adj, val_conc, NIF_CLARANET, ["Claranet"])
+
+        nifs_col.append("; ".join(nifs))
+        ops_col.append("; ".join(ops))
+        classe_col.append(classe)
+        admin_col.append(tipo_admin)
+        nos_part_col.append(nos_part)
+        nos_est_col.append(nos_est)
+        cla_part_col.append(cla_part)
+        cla_est_col.append(cla_est)
+
+    df_enriquecido = df.copy()
+    df_enriquecido.insert(0, "operadora", ops_col)
+    df_enriquecido.insert(1, "classe_portefolio", classe_col)
+    df_enriquecido.insert(2, "tipo_administracao", admin_col)
+    df_enriquecido.insert(3, "nos_participou", nos_part_col)
+    df_enriquecido.insert(4, "nos_estado", nos_est_col)
+    df_enriquecido.insert(5, "claranet_participou", cla_part_col)
+    df_enriquecido.insert(6, "claranet_estado", cla_est_col)
+    df_enriquecido.insert(7, "nif_detetado", nifs_col)
+    df_enriquecido.insert(8, "data_extracao_utc", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+
+    df_vista = df_enriquecido[
+        (df_enriquecido["operadora"] != "")
+        | (df_enriquecido["nos_participou"] == "Sim")
+        | (df_enriquecido["claranet_participou"] == "Sim")
+    ].copy()
+
+    col_id = encontrar_coluna(list(df.columns), ["idcontrato", "id", "id_contrato", "ncontrato"])
+
+    vistos = carregar_vistos()
+    novos_registos = []
+
+    for idx, row in df_vista.iterrows():
+        op_prefixo = (row["operadora"] or row["nos_estado"] or row["claranet_estado"]).replace(" ", "")
+        base_id = str(row[col_id]).strip() if col_id and pd.notna(row[col_id]) else f"row-{idx}"
+        chave_unica = f"{op_prefixo}:{base_id}"
+        if chave_unica not in vistos:
+            vistos.add(chave_unica)
+            novos_registos.append(row.to_dict())
+
+    guardar_vistos(vistos)
+
+    df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
+
+    # Excel mantém-se linha a linha
+    with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
+        df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
+        for op in OPERADORAS_ORDEM:
+            df_op = df_vista[df_vista["operadora"].str.contains(rf"\b{op}\b", regex=True)]
+            df_op.to_excel(writer, sheet_name=op, index=False)
+        df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
+
+    # Dashboard recebe a vista agregada por procedimento
+    gerar_dashboard_html(df_vista, titulo, ultima_mod)
+
+    print(f"Total de registos linha a linha na vista principal: {len(df_vista)}")
+    print(f"NOS 'Concorreu e perdeu': {len(df_nos_perdeu)}")
+    print(f"Novos registos detetados desde a última execução: {len(novos_registos)}")
+
+
+if __name__ == "__main__":
+    main()
