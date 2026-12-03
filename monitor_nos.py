@@ -157,7 +157,6 @@ def classificar_administracao(adjudicante_raw):
     nome = (extrair_campo_pipe(raw, "descEntContrato") or raw).lower()
     nif = extrair_campo_pipe(raw, "nifEntContrato").strip()
 
-    # 1. Metadado oficial do Portal BASE quando preenchido
     if "autoridade local" in tipo:
         return "Administração Pública Local"
     if "administração central" in tipo or "domínio da defesa" in tipo:
@@ -165,7 +164,6 @@ def classificar_administracao(adjudicante_raw):
     if "autoridade regional" in tipo:
         return "Administração Regional"
 
-    # 2. Regras por designacao e NIF para entidades locais
     padroes_local = [
         r"\bmunic[ií]pio\b",
         r"\bc[aâ]mara municipal\b",
@@ -186,7 +184,6 @@ def classificar_administracao(adjudicante_raw):
     if any(re.search(p, nome) for p in padroes_local):
         return "Administração Pública Local"
 
-    # 3. Regras por NIF (600...) e designacao para entidades da administracao central
     padroes_central = [
         r"\bminist[eé]rio\b",
         r"\bdire[cç][aã]o[- ]geral\b",
@@ -350,7 +347,6 @@ def agregar_para_dashboard(df_vista):
         else:
             base_row["_entidade_agregada"] = ""
 
-        # Agregar tipo_administracao caso um concurso envolva mais do que uma esfera
         tipos_adm = sorted({str(v).strip() for v in grp.get("tipo_administracao", []) if str(v).strip()})
         if len(tipos_adm) > 1:
             base_row["tipo_administracao"] = "Mista (" + " / ".join(tipos_adm) + ")"
@@ -993,7 +989,6 @@ def main():
 
     df_nos_perdeu = df_vista[df_vista["nos_estado"] == "Concorreu e perdeu"].copy()
 
-    # Excel mantém-se linha a linha
     with pd.ExcelWriter(EXCEL_FILE, engine="openpyxl") as writer:
         df_vista.to_excel(writer, sheet_name="Todos_Telecom", index=False)
         for op in OPERADORAS_ORDEM:
@@ -1001,7 +996,6 @@ def main():
             df_op.to_excel(writer, sheet_name=op, index=False)
         df_nos_perdeu.to_excel(writer, sheet_name="NOS_Concorreu_Perdeu", index=False)
 
-    # Dashboard recebe a vista agregada por procedimento
     gerar_dashboard_html(df_vista, titulo, ultima_mod)
 
     print(f"Total de registos linha a linha na vista principal: {len(df_vista)}")
