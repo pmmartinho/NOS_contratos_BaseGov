@@ -54,61 +54,76 @@ def carregar_ficheiro_tabular(url, formato):
     resp.raise_for_status()
     conteudo = io.BytesIO(resp.content)
 
-    def _normalizar_celula(val):
-        if val is None:
-            return None
-        if isinstance(val, list):
-            partes = []
-            for item in val:
-                if isinstance(item, dict):
-                    partes.append("|".join(f"{k}={v}" for k, v in item.items() if v is not None))
-                elif item is not None:
-                    partes.append(str(item))
-            return "\n".join(partes)
-        if isinstance(val, dict):
-            return "|".join(f"{k}={v}" for k, v in val.items() if v is not None)
-        return str(val)
+    def _normalizar_json(raw_bytes):
+        texto = raw_bytes.decode("utf-8-sig", errors="replace").strip()
+        registos = None
 
-    def _ler_json_bytes(raw_bytes):
-        texto = None
-        for enc in ("utf-8-sig", "utf-8", "latin1", "cp1252"):
-            try:
-                texto = raw_bytes.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if texto is None:
-            texto = raw_bytes.decode("utf-8", errors="replace")
-
-        stripped = texto.strip()
         try:
-            data = json.loads(stripped)
-        except json.JSONDecodeError:
-            data = [json.loads(linha) for linha in stripped.splitlines() if linha.strip()]
-
-        registos = []
-        if isinstance(data, list):
-            registos = data
-        elif isinstance(data, dict):
-            for v in data.values():
-                if isinstance(v, list) and v and isinstance(v[0], dict):
-                    registos = v
-                    break
-            if not registos:
-                for v in data.values():
-                    if isinstance(v, dict):
-                        for v2 in v.values():
-                            if isinstance(v2, list) and v2 and isinstance(v2[0], dict):
-                                registos = v2
-                                break
-                        if registos:
+            data = json.loads(texto)
+            if isinstance(data, list):
+                registos = data
+            elif isinstance(data, dict) and data:
+                for chave in ("data", "results", "records", "contratos", "Contratos", "items", "features"):
+                    if chave in data and isinstance(data[chave], list):
+                        registos = data[chave]
+                        break
+                if registos is None:
+                    for v in data.values():
+                        if isinstance(v, list) and len(v) > 0:
+                            registos = v
                             break
-            if not registos:
-                registos = [data]
+                if registos is None:
+                    primeiro_valor = next(iter(data.values()))
+                    if isinstance(primeiro_valor, dict):
+                        registos = [
+                            {"_id_chave": k, **v} if isinstance(v, dict) else v
+                            for k, v in data.items()
+                        ]
+                    else:
+                        registos = [data]
+        except Exception:
+            linhas_json = []
+            for ln in texto.splitlines():
+                ln = ln.strip().rstrip(",")
+                if not ln or ln in {"[", "]"}:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                    if isinstance(obj, dict):
+                        linhas_json.append(obj)
+                except Exception:
+                    continue
+            if linhas_json:
+                registos = linhas_json
 
-        df_json = pd.DataFrame(registos)
+        if not registos:
+            print("Amostra do JSON (primeiros 400 chars):", texto[:400])
+            return pd.DataFrame()
+
+        df_json = pd.json_normalize(registos)
+
         for col in df_json.columns:
-            df_json[col] = df_json[col].apply(_normalizar_celula)
+            if df_json[col].apply(lambda x: isinstance(x, (list, dict))).any():
+                def _fmt_complex(val):
+                    if isinstance(val, list):
+                        partes = []
+                        for item in val:
+                            if isinstance(item, dict):
+                                partes.append("|".join(f"{k}={v}" for k, v in item.items() if v is not None))
+                            elif item is not None:
+                                partes.append(str(item))
+                        return "\n".join(partes)
+                    if isinstance(val, dict):
+                        return "|".join(f"{k}={v}" for k, v in val.items() if v is not None)
+                    return "" if val is None or pd.isna(val) else str(val)
+
+                df_json[col] = df_json[col].apply(_fmt_complex)
+            else:
+                df_json[col] = df_json[col].apply(lambda x: "" if x is None or pd.isna(x) else str(x))
+
+        if len(df_json.columns) == 0:
+            print("Amostra do JSON sem colunas (primeiros 400 chars):", texto[:400])
+
         return df_json
 
     def _ler_bytes(raw_bytes, nome_alvo=""):
@@ -116,7 +131,7 @@ def carregar_ficheiro_tabular(url, formato):
         stripped = raw_bytes.lstrip()
 
         if baixa.endswith(".json") or stripped.startswith((b"{", b"[")):
-            return _ler_json_bytes(raw_bytes)
+            return _normalizar_json(raw_bytes)
 
         if baixa.endswith(".xml") or stripped.startswith((b"<?xml", b"<")):
             try:
@@ -153,7 +168,7 @@ def carregar_ficheiro_tabular(url, formato):
         with zipfile.ZipFile(conteudo) as zf:
             nomes = [n for n in zf.namelist() if not n.endswith("/")]
             alvo = next(
-                (n for n in nomes if n.lower().endswith((".xlsx", ".xls", ".csv", ".tsv", ".txt", ".json", ".xml"))),
+                (n for n in nomes if n.lower().endswith((".json", ".xlsx", ".xls", ".csv", ".tsv", ".txt", ".xml"))),
                 nomes[0],
             )
             print(f"Ficheiro extraído do ZIP: {alvo} (total no ZIP: {len(nomes)})")
@@ -162,7 +177,7 @@ def carregar_ficheiro_tabular(url, formato):
     if formato == "csv":
         return _ler_bytes(conteudo.getvalue(), "dados.csv")
 
-    return _ler_bytes(conteudo.getvalue(), "dados.xlsx")
+    return _ler_bytes(conteudo.getvalue(), "dados.json" if formato == "json" else "dados.xlsx")
 
 def carregar_vistos():
     if os.path.exists(SEEN_FILE):
