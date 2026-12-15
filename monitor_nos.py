@@ -56,17 +56,38 @@ def carregar_ficheiro_tabular(url, formato):
 
     if formato == "zip":
         with zipfile.ZipFile(conteudo) as zf:
-            nomes = zf.namelist()
-            alvo = next((n for n in nomes if n.lower().endswith((".xlsx", ".csv"))), nomes[0])
-            dados_internos = io.BytesIO(zf.read(alvo))
-            if alvo.lower().endswith(".csv"):
-                return pd.read_csv(dados_internos, sep=None, engine="python", dtype=str)
-            return pd.read_excel(dados_internos, dtype=str)
+            nomes = [n for n in zf.namelist() if not n.endswith("/")]
+            alvo = next(
+                (n for n in nomes if n.lower().endswith((".xlsx", ".xls", ".csv", ".tsv", ".txt", ".json", ".xml"))),
+                nomes[0],
+            )
+            raw_bytes = zf.read(alvo)
+            baixa = alvo.lower()
+
+            if baixa.endswith((".csv", ".tsv", ".txt")):
+                return pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python", dtype=str)
+            if baixa.endswith(".json"):
+                return pd.read_json(io.BytesIO(raw_bytes), dtype=str)
+            if baixa.endswith(".xml"):
+                return pd.read_xml(io.BytesIO(raw_bytes), dtype=str)
+            if baixa.endswith(".xls"):
+                return pd.read_excel(io.BytesIO(raw_bytes), engine="xlrd", dtype=str)
+            if baixa.endswith(".xlsx"):
+                return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", dtype=str)
+
+            # Fallback caso o ficheiro dentro do ZIP não tenha extensão reconhecida
+            try:
+                return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", dtype=str)
+            except Exception:
+                return pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python", dtype=str)
 
     if formato == "csv":
         return pd.read_csv(conteudo, sep=None, engine="python", dtype=str)
 
-    return pd.read_excel(conteudo, dtype=str)
+    try:
+        return pd.read_excel(conteudo, engine="openpyxl", dtype=str)
+    except Exception:
+        return pd.read_csv(conteudo, sep=None, engine="python", dtype=str)
 
 
 def carregar_vistos():
