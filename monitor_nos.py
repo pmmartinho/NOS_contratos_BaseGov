@@ -54,21 +54,69 @@ def carregar_ficheiro_tabular(url, formato):
     resp.raise_for_status()
     conteudo = io.BytesIO(resp.content)
 
+    def _normalizar_celula(val):
+        if val is None:
+            return None
+        if isinstance(val, list):
+            partes = []
+            for item in val:
+                if isinstance(item, dict):
+                    partes.append("|".join(f"{k}={v}" for k, v in item.items() if v is not None))
+                elif item is not None:
+                    partes.append(str(item))
+            return "\n".join(partes)
+        if isinstance(val, dict):
+            return "|".join(f"{k}={v}" for k, v in val.items() if v is not None)
+        return str(val)
+
+    def _ler_json_bytes(raw_bytes):
+        texto = None
+        for enc in ("utf-8-sig", "utf-8", "latin1", "cp1252"):
+            try:
+                texto = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if texto is None:
+            texto = raw_bytes.decode("utf-8", errors="replace")
+
+        stripped = texto.strip()
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError:
+            data = [json.loads(linha) for linha in stripped.splitlines() if linha.strip()]
+
+        registos = []
+        if isinstance(data, list):
+            registos = data
+        elif isinstance(data, dict):
+            for v in data.values():
+                if isinstance(v, list) and v and isinstance(v[0], dict):
+                    registos = v
+                    break
+            if not registos:
+                for v in data.values():
+                    if isinstance(v, dict):
+                        for v2 in v.values():
+                            if isinstance(v2, list) and v2 and isinstance(v2[0], dict):
+                                registos = v2
+                                break
+                        if registos:
+                            break
+            if not registos:
+                registos = [data]
+
+        df_json = pd.DataFrame(registos)
+        for col in df_json.columns:
+            df_json[col] = df_json[col].apply(_normalizar_celula)
+        return df_json
+
     def _ler_bytes(raw_bytes, nome_alvo=""):
         baixa = (nome_alvo or "").lower()
         stripped = raw_bytes.lstrip()
 
         if baixa.endswith(".json") or stripped.startswith((b"{", b"[")):
-            try:
-                data = json.loads(raw_bytes.decode("utf-8-sig", errors="replace"))
-                if isinstance(data, dict):
-                    for chave in ("data", "results", "records", "contratos", "items"):
-                        if chave in data and isinstance(data[chave], list):
-                            return pd.json_normalize(data[chave])
-                if isinstance(data, list):
-                    return pd.json_normalize(data)
-            except Exception:
-                pass
+            return _ler_json_bytes(raw_bytes)
 
         if baixa.endswith(".xml") or stripped.startswith((b"<?xml", b"<")):
             try:
