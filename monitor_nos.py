@@ -54,6 +54,53 @@ def carregar_ficheiro_tabular(url, formato):
     resp.raise_for_status()
     conteudo = io.BytesIO(resp.content)
 
+    def _ler_bytes(raw_bytes, nome_alvo=""):
+        baixa = (nome_alvo or "").lower()
+        stripped = raw_bytes.lstrip()
+
+        if baixa.endswith(".json") or stripped.startswith((b"{", b"[")):
+            try:
+                data = json.loads(raw_bytes.decode("utf-8-sig", errors="replace"))
+                if isinstance(data, dict):
+                    for chave in ("data", "results", "records", "contratos", "items"):
+                        if chave in data and isinstance(data[chave], list):
+                            return pd.json_normalize(data[chave])
+                if isinstance(data, list):
+                    return pd.json_normalize(data)
+            except Exception:
+                pass
+
+        if baixa.endswith(".xml") or stripped.startswith((b"<?xml", b"<")):
+            try:
+                df_xml = pd.read_xml(io.BytesIO(raw_bytes), dtype=str)
+                if len(df_xml.columns) > 0:
+                    return df_xml
+            except Exception:
+                pass
+
+        if baixa.endswith(".xlsx") or raw_bytes.startswith(b"PK\x03\x04"):
+            try:
+                return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", dtype=str)
+            except Exception:
+                pass
+
+        for enc in ("utf-8-sig", "utf-8", "latin1"):
+            for sep in (";", ",", "\t", "|", None):
+                try:
+                    kwargs = {"dtype": str}
+                    if sep is None:
+                        kwargs["sep"] = None
+                        kwargs["engine"] = "python"
+                    else:
+                        kwargs["sep"] = sep
+                    df_try = pd.read_csv(io.BytesIO(raw_bytes), encoding=enc, **kwargs)
+                    if len(df_try.columns) > 1:
+                        return df_try
+                except Exception:
+                    continue
+
+        return pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python", dtype=str)
+
     if formato == "zip":
         with zipfile.ZipFile(conteudo) as zf:
             nomes = [n for n in zf.namelist() if not n.endswith("/")]
@@ -61,34 +108,13 @@ def carregar_ficheiro_tabular(url, formato):
                 (n for n in nomes if n.lower().endswith((".xlsx", ".xls", ".csv", ".tsv", ".txt", ".json", ".xml"))),
                 nomes[0],
             )
-            raw_bytes = zf.read(alvo)
-            baixa = alvo.lower()
-
-            if baixa.endswith((".csv", ".tsv", ".txt")):
-                return pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python", dtype=str)
-            if baixa.endswith(".json"):
-                return pd.read_json(io.BytesIO(raw_bytes), dtype=str)
-            if baixa.endswith(".xml"):
-                return pd.read_xml(io.BytesIO(raw_bytes), dtype=str)
-            if baixa.endswith(".xls"):
-                return pd.read_excel(io.BytesIO(raw_bytes), engine="xlrd", dtype=str)
-            if baixa.endswith(".xlsx"):
-                return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", dtype=str)
-
-            # Fallback caso o ficheiro dentro do ZIP não tenha extensão reconhecida
-            try:
-                return pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", dtype=str)
-            except Exception:
-                return pd.read_csv(io.BytesIO(raw_bytes), sep=None, engine="python", dtype=str)
+            print(f"Ficheiro extraído do ZIP: {alvo} (total no ZIP: {len(nomes)})")
+            return _ler_bytes(zf.read(alvo), alvo)
 
     if formato == "csv":
-        return pd.read_csv(conteudo, sep=None, engine="python", dtype=str)
+        return _ler_bytes(conteudo.getvalue(), "dados.csv")
 
-    try:
-        return pd.read_excel(conteudo, engine="openpyxl", dtype=str)
-    except Exception:
-        return pd.read_csv(conteudo, sep=None, engine="python", dtype=str)
-
+    return _ler_bytes(conteudo.getvalue(), "dados.xlsx")
 
 def carregar_vistos():
     if os.path.exists(SEEN_FILE):
