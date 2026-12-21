@@ -29,7 +29,7 @@ EXCEL_FILE = "contratos_telecom_2026.xlsx"
 DASHBOARD_FILE = "docs/index.html"
 
 
-def obter_url_ficheiro_2026():
+def obter_recursos_2026():
     resp = requests.get(DATASET_URL, timeout=60)
     resp.raise_for_status()
     data = resp.json()
@@ -39,14 +39,14 @@ def obter_url_ficheiro_2026():
         titulo = (r.get("title") or "").lower()
         formato = (r.get("format") or "").lower()
         url = r.get("url") or ""
-        if "2026" in titulo and formato in {"zip", "xlsx", "csv"} and url:
+        if "2026" in titulo and formato in {"zip", "xlsx", "csv", "json"} and url:
             candidatos.append((r.get("last_modified", ""), formato, url, r.get("title")))
 
     if not candidatos:
         raise RuntimeError("Não foi encontrado um ficheiro de 2026 no dataset.")
 
     candidatos.sort(reverse=True)
-    return candidatos[0]
+    return candidatos
 
 
 def carregar_ficheiro_tabular(url, formato):
@@ -121,9 +121,6 @@ def carregar_ficheiro_tabular(url, formato):
             else:
                 df_json[col] = df_json[col].apply(lambda x: "" if x is None or pd.isna(x) else str(x))
 
-        if len(df_json.columns) == 0:
-            print("Amostra do JSON sem colunas (primeiros 400 chars):", texto[:400])
-
         return df_json
 
     def _ler_bytes(raw_bytes, nome_alvo=""):
@@ -178,6 +175,7 @@ def carregar_ficheiro_tabular(url, formato):
         return _ler_bytes(conteudo.getvalue(), "dados.csv")
 
     return _ler_bytes(conteudo.getvalue(), "dados.json" if formato == "json" else "dados.xlsx")
+
 
 def carregar_vistos():
     if os.path.exists(SEEN_FILE):
@@ -523,6 +521,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
             "preco": parse_preco(row[col_preco_contratual]) if col_preco_contratual else None,
             "dataPublicacao": val_str(row, col_data_pub, 10),
             "dataCelebracao": val_str(row, col_data_cel, 10),
+            "dataExtracao": str(row.get("data_extracao_utc", "") or "")[:10],
         })
 
     payload_json = json.dumps(registos, ensure_ascii=False).replace("</", "<\\/")
@@ -553,7 +552,35 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     }
     .container { max-width: 1580px; margin: 0 auto; }
     h1 { margin: 0 0 6px; font-size: 1.5rem; }
-    .meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 20px; }
+    .meta { color: var(--muted); font-size: 0.85rem; margin-bottom: 16px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tab-btn {
+      width: auto;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .tab-btn.active {
+      background: #0ea5e9;
+      border-color: #38bdf8;
+      color: #0f172a;
+    }
+    .delta-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .delta-pill {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.82rem;
+    }
     .kpis {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -645,6 +672,13 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     <div class="meta">
       Fonte: __TITULO_ORIGEM__ (atualizado: __DATA_ATUALIZACAO__) · Gerado em: __GERADO_EM__
     </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="all" type="button">Todos os contratos</button>
+      <button class="tab-btn" data-tab="month" type="button">Último mês (30d)</button>
+      <button class="tab-btn" data-tab="week" type="button">Última semana (7d)</button>
+    </div>
+    <div class="delta-bar" id="deltaBar"></div>
 
     <div class="kpis" id="kpis"></div>
 
@@ -792,6 +826,7 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
     let chartContratos = null;
     let chartValor = null;
     let chartMensal = null;
+    let tabAtiva = "all";
 
     function explodeOp(item) {
       return (item.operadora || "").split("; ").map(s => s.trim()).filter(Boolean);
@@ -820,7 +855,13 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       });
     }
 
-    function obterFiltrados() {
+    function dataRefItem(r) {
+      const iso = r.dataCelebracao || r.dataPublicacao || r.dataExtracao || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+      return new Date(iso + "T00:00:00Z");
+    }
+
+    function obterBaseFiltradaSemTab() {
       const opSel = document.getElementById("filtroOp").value;
       const clsSel = document.getElementById("filtroClasse").value;
       const admSel = document.getElementById("filtroAdmin").value;
@@ -852,6 +893,50 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
         }
         return true;
       });
+    }
+
+    function aplicarTabJanela(baseLista, tab) {
+      if (tab === "all") return { lista: baseLista, corteIso: null, maxIso: null };
+      const dias = tab === "week" ? 7 : 30;
+      const datas = baseLista.map(dataRefItem).filter(Boolean);
+      if (!datas.length) return { lista: [], corteIso: null, maxIso: null };
+      const maxMs = Math.max(...datas.map(d => d.getTime()));
+      const corteMs = maxMs - dias * 24 * 60 * 60 * 1000;
+      const lista = baseLista.filter(r => {
+        const dt = dataRefItem(r);
+        return dt && dt.getTime() >= corteMs;
+      });
+      return {
+        lista,
+        corteIso: new Date(corteMs).toISOString().slice(0, 10),
+        maxIso: new Date(maxMs).toISOString().slice(0, 10),
+      };
+    }
+
+    function renderDeltaBar(baseLista, tabLista, info) {
+      const el = document.getElementById("deltaBar");
+      if (tabAtiva === "all") {
+        el.innerHTML = `<div class="delta-pill"><strong>Base ativa:</strong> ${baseLista.length} procedimentos agregados</div>`;
+        return;
+      }
+      const label = tabAtiva === "week" ? "Última semana (7d)" : "Último mês (30d)";
+      const janelaTxt = info.corteIso ? `${info.corteIso} → ${info.maxIso}` : "sem datas válidas";
+      const cards = OPS.map(op => {
+        const bRows = baseLista.filter(d => explodeOp(d).includes(op));
+        const tRows = tabLista.filter(d => explodeOp(d).includes(op));
+        const bVal = bRows.reduce((a, r) => a + (r.preco || 0), 0);
+        const tVal = tRows.reduce((a, r) => a + (r.preco || 0), 0);
+        const pctQtd = bRows.length ? ((tRows.length / bRows.length) * 100).toFixed(1) : "0.0";
+        return `<div class="delta-pill"><strong>${op}</strong>: +${tRows.length} (${pctQtd}% da base) · ${fmtEur.format(tVal)} <span style="color:var(--muted)">/ ${fmtEur.format(bVal)}</span></div>`;
+      }).join("");
+      el.innerHTML = `<div class="delta-pill"><strong>${label}</strong><br><span style="color:var(--muted)">Janela: ${janelaTxt} · ${tabLista.length} / ${baseLista.length}</span></div>${cards}`;
+    }
+
+    function obterFiltrados() {
+      const baseLista = obterBaseFiltradaSemTab();
+      const info = aplicarTabJanela(baseLista, tabAtiva);
+      renderDeltaBar(baseLista, info.lista, info);
+      return info.lista;
     }
 
     function renderKpis(lista) {
@@ -978,6 +1063,15 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
       `).join("");
     }
 
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        tabAtiva = btn.dataset.tab;
+        atualizarVista();
+      });
+    });
+
     popularSelect("filtroClasse", "classePortfolio");
     popularSelect("filtroNos", "nosEstado");
     popularSelect("filtroClaranet", "claranetEstado");
@@ -1014,11 +1108,23 @@ def gerar_dashboard_html(df_vista, titulo_origem, data_atualizacao_fonte):
 
 
 def main():
-    ultima_mod, formato, url, titulo = obter_url_ficheiro_2026()
-    print(f"A descarregar: {titulo} ({formato}) | Atualizado: {ultima_mod}")
+    recursos = obter_recursos_2026()
+    df = pd.DataFrame()
+    ultima_mod, formato, url, titulo = "", "", "", ""
 
-    df = carregar_ficheiro_tabular(url, formato)
-    df.columns = [str(c).strip() for c in df.columns]
+    for mod_cand, fmt_cand, url_cand, tit_cand in recursos:
+        print(f"A descarregar: {tit_cand} ({fmt_cand}) | Atualizado: {mod_cand}")
+        df_cand = carregar_ficheiro_tabular(url_cand, fmt_cand)
+        df_cand.columns = [str(c).strip() for c in df_cand.columns]
+        if not df_cand.empty and len(df_cand.columns) > 0:
+            df = df_cand
+            ultima_mod, formato, url, titulo = mod_cand, fmt_cand, url_cand, tit_cand
+            break
+        print(f"Aviso: recurso '{tit_cand}' veio vazio ({list(df_cand.columns)}).")
+
+    if df.empty or len(df.columns) == 0:
+        print("Aviso: nenhum recurso de 2026 devolveu registos nesta execução. A terminar sem erro.")
+        return
 
     col_adjudicatario = encontrar_coluna(list(df.columns), ["adjudicatarios"], ["adjudicat"])
     if not col_adjudicatario:
